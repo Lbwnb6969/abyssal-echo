@@ -11,55 +11,61 @@ All core simulation, visual atmosphere, spatial audio, and backend persistence u
 | **Subsystems, Acoustics & Tactical Arsenal** (`public/js/engine/subsystems.js`, `acoustics.js`, `simulation.js`, `constants.js`) | GPT-6.2 Astra (high) | ✅ Done | Cuttable Derelict Sealed Vaults, Voltaic EMP (`X`), Emergency Ballast Blow (`B`), Sonar Relay Buoys (`G`), Abyssal Choir Heart (`1480m–1620m`), 6 mechanical bounties (`BOUNTY_DEFS` / `evaluateBounties`), tethered `reelingLoot`, `cabinPower` brownout stability, 64-sample `noiseHistory` ring buffer, bearing-tagged `SONAR_ECHO_RETURN` |
 | **Volumetric Organic Renderer & Spatial Audio** (`public/js/renderer.js`, `public/js/audio.js`) | GPT-6.2 Astra (high) | ✅ Done (Chromium & stereo waveform verified) | Smooth organic stratified cliffs + floodlight specular rim glint, Tyndall golden particle scattering in xenon beam, current streamlines, sealed vaults, Choir Heart monolith, EMP arcs, Leviathan waves, reeling plasma winch, curved porthole condensation & sloshing bilge water, `setDiveTransition(progress)`, stereo-panned vents/echoes/roars, 1.59× Silent Running Choir harmonic boost, `playDiveSubmerge()` |
 | **Backend Bounties & HTTP Resilience** (`server/storage.js`, `server/server.js`, `tests/api.test.js`) | GPT-6.2 Astra (high) | ✅ Done (12/12 API tests × 5 runs, 0 ECONNRESET) | One-time mechanical bounty awards + `abyssalMaster` flag, safe legacy `store.json` migration, bounded streamed body draining |
-| **Diegetic Physical Cockpit, Live Oscilloscope & Drydock Bounties** (`index.html`, `style.css`, `cockpit.js`, `drydock.js`, `main.js`, `api.js`) | **Next → GPT-6.2 Sol (high)** | ⏳ Ready for Execution | Wire all already-built v3.0 engine/renderer/audio/server APIs into physical cabin coupling, live CRT hydrophone oscilloscope, `X`/`B`/`G` arsenal switches, 1.0s airlock submersion launch, and Drydock Bounty Board |
+| **Diegetic Physical Cockpit, Sonar Chart, Oscilloscope & Drydock Bounties** (`index.html`, `style.css`, `cockpit.js`, `drydock.js`, `main.js`, `api.js`) | **Next → GPT-6.2 Sol (high)** | ⏳ Ready for Execution | Wire all already-built v3.0 engine/renderer/audio/server APIs into physical cabin coupling, live CRT hydrophone oscilloscope, **progressive diegetic Sonar Chart (`Tab` full chart + mini scope)**, **diegetic bezel Return/Target bearing pips**, crisp non-blocking Telex radio flashes, `X`/`B`/`G` arsenal switches, 1.0s airlock submersion launch, and Drydock Bounty Board |
 
 ---
 
-## 2. Deep Research & Design Trade-Off Analysis (High-Order Presence / 代入感)
+## 2. Deep Research & Design Trade-Off Analysis (High-Order Immersion × Effortless Playability)
 
-Synthesizing Gordon Calleja's **Incorporation Model** (*In-Game: From Immersion to Incorporation*) and the non-verbal design craft of ***HighFleet*, *Iron Lung*, *Subnautica*, *Rain World*, *Nauticrawl*, *Barotrauma*, and *Dredge*** yields four non-negotiable laws for transcendent immersion:
+Synthesizing Gordon Calleja's **Incorporation Model** (*In-Game: From Immersion to Incorporation*) and the craft of ***Subnautica*, *HighFleet*, *Barotrauma*, *Outer Wilds*, *Rain World*, and *Dredge***:
 
-1. **The Interface *Is* Your Body**: The player should never feel like they are clicking a webpage wrapped around a canvas. Every hull scrape, Leviathan roar, voltage brownout, and thermal trip must physically jolt, dim, and fog the *entire* brass instrument console.
-2. **Constraint & Calibrated Sensory Friction**: Never add an arcade minimap, floating HP numbers, or glowing quest arrows. Replacing convenience with physical tools (Relay Buoys, Passive Hydrophone Bearings, CRT Noise Oscilloscope, Power Bus trade-offs) eliminates "autopilot gaming" and forces cognitive incorporation.
-3. **Ecological Autonomy (The World Does Not Care About You)**: Creatures must interact with currents, vents, and each other regardless of player proximity. Watching a school of jellies suddenly panic or a Stalker flee in terror *before* you hear the Leviathan click creates genuine ontological transportation.
-4. **Let Geometry & Sound Echo History (Zero Text Exposition)**: Storytelling belongs in broken architecture, spatial landmarks, and acoustic ghosts—never in dialogue boxes or lore paragraphs.
+**Core Principle**: **Immersion must NEVER mean unnecessary friction or player frustration.** We avoid bloated cutscenes and long dialogue trees ("别是剧情的"), while **enthusiastically using diegetic navigation tools, spatial charts, subtle directional beacons, and atmospheric radio/black-box fragments** whenever they heighten presence *and* make the game dramatically more fun and intuitive to play!
 
-### Key Architectural Trade-Offs (What We Commit To vs. What We Deliberately Reject)
+1. **The Interface *Is* Your Body**: Every hull scrape, Leviathan roar, voltage brownout, and thermal trip physically jolts, dims, and fogs the entire brass instrument console—making every instrument feel real, responsive, and comforting.
+2. **Diegetic Guidance Over Blind Frustration (拟物辅助而非纯折磨)**:
+   - Give the player an authentic **Progressive Phosphor Sonar Cartography Map** (maps out cavern rock contours automatically as you explore & ping sonar, with `Tab` to expand a clean translucent sonar blueprint overlay!).
+   - Give the player **Diegetic Porthole Bezel Compass Pips with Distance (`420m`)**: a warm return-to-dock chevron when heading home / low O₂ / full cargo, plus crisp bearing pips for deployed Relay Buoys, discovered Vaults, SOS signals, and the Abyssal Choir Heart!
+3. **Atmospheric Micro-Fragments (非打断式世界氛围残片)**:
+   - Zero forced cutscenes or dialogue boxes—instead, crisp 1-line **Mothership Telex / Black-Box Radio Intercepts** fade gently into a small brass telemetry ticker when crossing a new Stratum, picking up predecessor *Bathysphere-07*'s SOS, breaching a sealed vault, or hearing the Choir Heart. Short, haunting, 100% optional to read, and deeply immersive!
+4. **Ecological Autonomy**: Creatures interact with currents, vents, and each other regardless of player proximity, making the ocean feel alive and larger than the player.
 
-| Design Choice | Chosen Approach (High Presence) | Rejected Alternative (Immersion Breaker) | Rationale |
+### Key Architectural Trade-Offs (Immersion + Experience Balance)
+
+| Design Area | Chosen Approach (Diegetic + Great UX) | What We Avoid | Why This Wins |
 |---|---|---|---|
-| **Navigation in Dark Caverns** | Moored brass **Sonar Relay Buoys (`G`)** + **Passive Hydrophone Bearing Arcs** + **Distinct Architectural Landmarks** | Top-right minimap / fog-of-war radar map / glowing objective waypoints | Minimaps collapse spatial memory into staring at a corner icon; landmarks + buoys make the player *inhabit* the cavern geometry. |
-| **Acoustic Feedback** | Live **64-sample CRT Phosphor Oscilloscope + 360° Bearing Scope** driven directly by `snapshot.noiseHistory` & `snapshot.bearings` | Floating numerical threat indicators or enemy alert icons above creatures | Forces the player to read instruments like a real submariner, turning sound into tactile tension. |
-| **Vessel Movement Feel** | **Hydrodynamic inertia + cargo mass drag + optional Neutral Buoyancy Trim valve** (v4.0) | Instant crisp arcade 8-way twin-stick movement | Calibrated friction makes ascending from 1,500m with a heavy Choir Heart feel physically desperate and heroic. |
-| **Environmental Storytelling** | **Silent Physical Monuments**: Predecessor *Bathysphere-07* crushed hull emitting rhythmic Morse SOS on passive hydrophone; snapped mooring cables; collapsed geothermal rig; Choir basalt columns | Pop-up PDA audio logs, NPC radio chatter, quest journal text | Zero story bloat; lets geometry and sound evoke awe, dread, and curiosity directly. |
-| **Visual Post-Processing** | Pure **2D Canvas layered optics** (curved glass vignette, condensation, sloshing bilge meniscus, Tyndall particle lighting, CSS cabin shake/brownout) | Rewriting entire renderer into WebGL/Three.js | Preserves 60fps deterministic rendering, zero build/bundler complexity, crisp Nautical Brass hand-crafted aesthetic, and instant browser loading. |
+| **Cavern Mapping & Orientation** | **Progressive Phosphor Sonar Cartography** (compact console plotter + `Tab` expandable translucent sonar chart) that reveals rock contours as you explore & ping, marking Dock, Buoys, Vaults & Landmarks | Either "zero map at all" (frustrating dark maze getting lost) OR "fully spoiled GTA minimap from tick 0" (kills mystery) | Combines *Subnautica/HighFleet* immersion with genuine cartographer joy and zero navigation frustration. |
+| **Objective & Return Guidance** | **Diegetic Porthole-Rim Bearing Chevrons + Distance (`m`)** for `0m DOCK` (prominent when full cargo / low hull / low O₂), active `Relay Buoys`, nearest `SOS / Landmark`, and `Choir Heart` | Either "zero directional help" (annoying blind search) OR "giant neon 3D arcade arrows blocking the view" | Keeps sightlines atmospheric while ensuring the player always feels confident and in control. |
+| **World Flavor & Mystery** | **Non-blocking 1-line Brass Telex Radio / Black-Box Intercepts** on major milestones + evocative 1-sentence **Field Notes** in Drydock Vault & Fauna plates | Long unskippable cutscenes, branching dialogue trees, or walls of tutorial text | Gives strong role-play identity ("You are Pilot of Bathysphere-09, descending after lost Bathysphere-07") with zero gameplay interruption. |
+| **Vessel Movement Feel** | **Responsive hydrodynamic inertia** with tactile tilt/slosh + optional **Buoyancy Trim (`C`/`V`)** in v4.0 (never sluggish or punishing) | Floaty unresponsive controls or overly punishing micro-management | Tactile weight that feels awesome to pilot from the first 5 seconds. |
+| **Visual Post-Processing** | Pure **2D Canvas layered optics** (curved glass vignette, condensation, sloshing bilge meniscus, Tyndall particle lighting, CSS cabin shake/brownout) | Heavy WebGL rewrite | Maintains 60fps deterministic rendering, zero bundler complexity, and crisp hand-crafted Nautical Brass beauty. |
 
 ---
 
 ## 3. Execution Roadmap for Upcoming Codex Sessions
 
-### Phase 4 — Complete v3.0 Diegetic Cockpit & Drydock Wiring (**Assign to GPT-6.2 Sol, high**)
-**Why Sol?** Every single engine field, renderer method (`setDiveTransition`), audio cue (`playDiveSubmerge`), and API response (`newlyCompletedBounties`, `bountyCredits`, `abyssalMaster`) is ALREADY implemented and tested. Phase 4 is a 100% explicitly specified frontend wiring & tactile CSS/DOM execution task.
+### Phase 4 — Complete v3.0 Diegetic Cockpit, Progressive Sonar Chart, Compass Pips & Drydock (**Assign to GPT-6.2 Sol, high**)
+**Why Sol?** Every v3.0 engine, renderer, audio, and server contract is ALREADY built and tested (39/39 pass). Phase 4 is a 100% explicitly specified UI/UX execution task:
 - Wire `#cockpit` physical body coupling (`--cabin-shake-x/y`, `--cabin-tilt`, `--cabin-power`, `--cabin-stress`, `--cabin-thermal`, `--cabin-depth`).
 - Upgrade `HULL / O₂ / BATTERY` bars into riveted backlit glass sight-tubes with meniscus highlights and brownout flicker.
-- Embed live `<canvas id="hydroscope">` CRT Phosphor Acoustic Oscilloscope + 360° miniature passive bearing ring.
+- Embed live `<canvas id="hydroscope">` CRT Phosphor Acoustic Oscilloscope + **Progressive Sonar Cartography Mini-Map** (and `Tab` toggleable full-viewport translucent **Sonar Blueprint Chart Overlay** revealing explored cavern contours, Dock, Buoys, Vaults, and last-pinged contacts!).
+- Add **Diegetic Porthole-Rim Compass Bearing Pips** with distance (`m`) pointing toward `0m DOCK` (highlighted when cargo full or hull/O₂ low), active Relay Buoys, and Choir Heart.
+- Add crisp non-blocking 1-line **Mothership Telex / Atmospheric Intercepts** on stratum transitions, vault breaches, and deep discoveries (zero gameplay interruption!).
 - Add guarded tactical brass buttons & keybindings for **EMP (`X`)**, **BALLAST BLOW (`B`)**, and **RELAY BUOY (`G`)**.
 - Wire the **1.0s Airlock Seal & Ballast Submersion Sequence** (`renderer.setDiveTransition` + `audio.playDiveSubmerge()`) on dive launch.
-- Add the **Mechanical Bounties Board (深渊赏金 / BOUNTIES)** + **Abyssal Master Brass Seal** to Drydock, mirror bounty logic in `api.js` offline fallback, and display `newlyCompletedBounties` + bonus CR in the Post-Dive Manifest.
-- Verify responsive fit with **zero vertical scroll / zero clipping** at `1280×720`, `1440×900`, and `1920×1080`.
+- Add the **Mechanical Bounties Board (深渊赏金 / BOUNTIES)** + **Abyssal Master Brass Seal** + atmospheric 1-line Relic/Fauna field notes to Drydock, mirror bounty logic in `api.js` offline fallback, and display `newlyCompletedBounties` + bonus CR in the Post-Dive Manifest.
 
 ### Phase 5 — v4.0 "The Living Archive & True Hydrodynamics" (**Assign to GPT-6.2 Astra, high**)
-**Why Astra?** Requires deep systemic, procedural-generation, acoustic DSP, and emergent gameplay reasoning.
-1. **Monumental Diegetic Landmarks (1 per Stratum, Deterministic per Seed)**:
+**Why Astra?** Requires deep systemic, procedural-generation, acoustic DSP, and emergent gameplay reasoning:
+1. **Monumental Diegetic Landmarks + Haunting Black-Box Radio Fragments (1 per Stratum, Deterministic per Seed)**:
    - *Stratum I (`180–300m`)*: **Snapped Surface Mooring Cable & Sunken Crane Boom** swaying gently in the upper current.
-   - *Stratum II (`500–680m`)*: **Collapsed Geothermal Extractor Rig** with cracked amber pressure pipes, sputtering vent jets, and a dying warning strobe.
-   - *Stratum III (`920–1120m`)*: **Crushed Hull of Predecessor *Bathysphere-07*** wedged in a narrow canyon ledge — emits a faint, haunting **SOS Morse hydrophone pulse (`... --- ...`)** detectable in Silent Running (`Q`) from `850px` away, guarding a guaranteed sealed vault or relic!
-   - *Stratum IV (`1480–1620m`)*: **The Choir Amphitheater** — monumental fractured basalt cathedral arches framing the **Abyssal Choir Heart**, where ambient pressure acoustics swell into an eerie harmonic resonance.
-2. **Hydrodynamic Buoyancy Trim & Persistent Hull Battle Scars**:
-   - Subtle **Ballast Trim Valve** (`C` sink heavier / `V` trim lighter, or subtle automatic neutral-trim gauge needle) interacting with heavy cargo mass so deep extraction is a real piloting skill.
-   - **Persistent Weld Scars** recorded on `profile.hullScars` when surviving severe breaches (`hull < 40%`), rendered visibly as riveted brass patch plates on your bathysphere until cleared by a Drydock Full Service!
-3. **Acoustic Space & Thermocline Physics**:
-   - **Corridor Acoustic Reverb**: Dynamically scale a lightweight Web Audio feedback delay/reverb send inversely with local cavern clearance (`world.sampleSignedDistance(sub.x, sub.y).distance`) — tight rocky chimneys sound claustrophobic and echoey, while wide Stratum IV abyssal vaults sound vast and hollow!
-   - **Thermocline Sonar Shimmer**: Sonar waves passing through superheated hydrothermal plumes slightly warp/shimmer their echo returns, adding physical realism without hurting playability.
+   - *Stratum II (`500–680m`)*: **Collapsed Geothermal Extractor Rig** with cracked amber pressure pipes & dying warning strobe.
+   - *Stratum III (`920–1120m`)*: **Crushed Hull of Predecessor *Bathysphere-07*** emitting a rhythmic **SOS Morse hydrophone signal (`... --- ...`)** + a brief intercepted black-box telex burst when you close in, guarding a guaranteed sealed vault or relic!
+   - *Stratum IV (`1480–1620m`)*: **The Choir Amphitheater** — monumental fractured basalt columns framing the **Abyssal Choir Heart**.
+2. **Engine-Backed Fog-of-War Sonar Cartography Data (`world` + `simulation.js`)**:
+   - Upgrade Phase 4's visual map with true engine-persisted explored grid/contour cells + discovered landmark/vault markers in `snapshot.chartState` so the `Tab` Sonar Chart is ultra-fast, accurate, and supports clicking a point on the chart to drop a temporary **Navigational Bearing Marker** on your porthole compass!
+3. **Cavern Acoustic Reverb, Thermocline Shimmer, Optional Buoyancy Trim & Persistent Hull Scars**:
+   - Adaptive Web Audio cavern reverb scaled by `world.sampleSignedDistance(sub.x, sub.y).distance`.
+   - Subtle thermocline shimmer when sonar/light crosses thermal plumes.
+   - Optional smooth **Buoyancy Trim (`C`/`V`)** for silent vertical gliding + **Persistent Weld Scars** (`profile.hullScars`) rendered as brass patch plates on your hull until repaired in Drydock.
 4. **End-to-End Automated + Live Browser QA Pass**:
-   - Expand unit/API tests, run live headless/real browser soak verification across Title → Launch Submersion → Dive → Silent Running → Vault Cut → EMP/Ballast/Beacon → Extraction → Drydock Bounties & Refit.
+   - Expand unit/API tests and verify in real Chromium at `1280×720` and `1920×1080` with zero scrollbars, smooth 60fps performance, and crisp player feel.
