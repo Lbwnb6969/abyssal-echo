@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10161d">
+  <meta name="description" content="深渊回响：潜钟09 · ABYSSAL ECHO: BATHYSPHERE-09">
+  <title>深渊回响 · 潜钟09 | ABYSSAL ECHO</title>
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <main id="app" data-state="TITLE">
+    <section id="title-screen" class="screen title-screen" aria-label="深渊回响主界面">
+      <header class="title-header">
+        <div class="wordmark"><span class="insignia" aria-hidden="true"></span><span>潜钟09 <small>BATHYSPHERE / 09</small></span></div>
+        <button class="mute-button trim-button" type="button" data-action="mute" aria-pressed="false"><kbd>M</kbd> <span>音频 AUDIO</span></button>
+      </header>
+      <div class="title-layout">
+        <div class="title-content">
+          <div class="title-kicker"><i></i> 深海打捞 <span>DEEP SEA SALVAGE</span></div>
+          <h1 aria-label="深渊回响 · 潜钟09"><span>ABYSSAL</span><span>ECHO<span class="title-period">.</span></span></h1>
+          <p class="title-subtitle">深渊回响 <small>·</small> 潜钟09</p>
+          <nav class="title-actions" aria-label="航次选择">
+            <button class="launch-button" type="button" data-action="dive"><span>下潜探索 <small>BEGIN DIVE</small></span><i aria-hidden="true">↓</i></button>
+            <button class="trim-button" type="button" data-action="daily"><span>每日海沟 <small>DAILY TRENCH</small></span><i aria-hidden="true">↘</i></button>
+            <button class="trim-button" type="button" data-action="drydock"><span>干船坞 <small>DRYDOCK</small></span><i aria-hidden="true">↗</i></button>
+          </nav>
+          <p class="notice" id="title-notice" role="status"></p>
+        </div>
+        <div class="title-depth" aria-hidden="true"><span>0 m</span><i></i><span>550</span><i></i><span>1100</span><i></i><span>1650</span></div>
+      </div>
+      <footer class="title-footer"><span><b>◆</b> 潜航系统就绪 <small>VESSEL READY</small></span><span>0–1650 m <small>作业深度 OPERATING DEPTH</small></span></footer>
+    </section>
+
+    <section id="play-screen" class="screen play-screen" aria-label="潜钟驾驶舱" hidden>
+      <header class="cockpit-header">
+        <div class="wordmark"><span class="insignia" aria-hidden="true"></span><span>潜钟09 <small>BATHYSPHERE / 09</small></span></div>
+        <div id="dive-mode" class="dive-mode mono"></div>
+        <div class="cockpit-actions">
+          <button class="trim-button mute-button" type="button" data-action="mute" aria-pressed="false"><kbd>M</kbd> <span>音频 AUDIO</span></button>
+          <button class="trim-button" type="button" data-action="pause"><kbd>ESC</kbd> 暂停</button>
+        </div>
+      </header>
+
+      <div id="cockpit" class="cockpit">
+        <aside class="instrument-column port-column" aria-label="左舷仪表">
+          <section class="panel gauge-panel" id="depth-panel"></section>
+          <section class="panel gauge-panel" id="noise-panel"></section>
+          <section class="panel vitals-panel" id="vitals-panel"></section>
+        </aside>
+
+        <section class="viewport-frame panel" aria-label="前视观察窗">
+          <div class="scope-status">
+            <span class="scope-indicator"><i class="led on"></i> 前视 <small>FORWARD OPTICS</small></span>
+            <span id="stratum" class="stratum"></span>
+            <span id="dive-alert" class="dive-alert" role="status"></span>
+            <span id="pressure" class="pressure mono"></span>
+          </div>
+          <div class="viewport">
+            <canvas id="ocean" aria-label="前视观察窗。鼠标瞄准，左键切割，右键发射诱饵。"></canvas>
+            <div class="viewport-corners" aria-hidden="true"></div>
+            <span id="scope-readout" class="scope-readout mono"></span>
+            <button id="dock-button" type="button" class="dock-button" data-command="dock" hidden><kbd>R</kbd> 对接船坞 <small>DOCK</small></button>
+            <span class="scope-key" aria-hidden="true"><i></i> HYDROPHONE</span>
+          </div>
+          <div class="scope-footer">
+            <span><kbd>WASD</kbd><kbd>↑↓←→</kbd> 推进</span>
+            <span><kbd>鼠标</kbd> 瞄准</span>
+            <span><kbd>左键</kbd> 等离子切割</span>
+            <span><kbd>右键</kbd> 发射诱饵</span>
+          </div>
+        </section>
+
+        <aside class="instrument-column starboard-column" aria-label="右舷仪表">
+          <section class="panel gauge-panel core-panel" id="core-panel"></section>
+          <section class="panel switches-panel" id="switches-panel"></section>
+          <section class="panel bus-panel" id="bus-panel"></section>
+          <section class="panel weapons-panel" id="weapons-panel"></section>
+        </aside>
+
+        <section class="panel cargo-panel" id="cargo-panel"></section>
+      </div>
+
+      <div id="pause-overlay" class="overlay" hidden>
+        <section class="modal panel pause-modal" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+          <p class="eyebrow"><i></i> CONTROL HOLD</p>
+          <h2 id="pause-title">航行暂停 <small>PAUSED</small></h2>
+          <button class="launch-button" type="button" data-action="pause">继续下潜 <small>RESUME</small></button>
+          <button class="trim-button" type="button" data-action="abort">紧急上浮放弃本次 <small>ABORT DIVE</small></button>
+          <button class="trim-button" type="button" data-action="title">返回主界面 <small>MAIN MENU</small></button>
+        </section>
+      </div>
+
+      <div id="summary-overlay" class="overlay" hidden>
+        <section class="modal panel manifest" role="dialog" aria-modal="true" aria-labelledby="manifest-title">
+          <header class="manifest-header">
+            <div><p class="eyebrow"><i></i> POST-DIVE MANIFEST</p><h2 id="manifest-title"></h2></div>
+            <span id="manifest-outcome" class="manifest-stamp mono"></span>
+          </header>
+          <div class="manifest-metrics" id="manifest-metrics"></div>
+          <div class="manifest-chart chart-frame"><canvas id="manifest-chart" aria-label="本次下潜深度和船体曲线"></canvas></div>
+          <div class="manifest-relics" id="manifest-relics"></div>
+          <p id="manifest-notice" class="notice" role="status"></p>
+          <footer class="manifest-actions">
+            <button class="launch-button" type="button" data-action="drydock">进入干船坞 <small>DRYDOCK</small></button>
+            <button class="trim-button" type="button" data-action="again">再次下潜 <small>DIVE AGAIN</small></button>
+          </footer>
+        </section>
+      </div>
+    </section>
+
+    <section id="drydock-screen" class="screen drydock-screen" aria-label="潜钟09干船坞" hidden>
+      <header class="dock-topbar">
+        <div class="wordmark"><span class="insignia" aria-hidden="true"></span><span>潜钟09 <small>BATHYSPHERE / 09</small></span></div>
+        <div class="dock-top-actions">
+          <span id="connection" class="connection"><i class="led"></i><span>连接中 LINKING</span></span>
+          <button class="trim-button mute-button" type="button" data-action="mute" aria-pressed="false"><kbd>M</kbd> <span>音频 AUDIO</span></button>
+          <button class="trim-button" type="button" data-action="title">返回主界面 <small>MENU</small></button>
+        </div>
+      </header>
+      <div class="dock-heading">
+        <div><p class="eyebrow"><i></i> SURFACE OPERATIONS</p><h2>潜钟09 · 干船坞 <small>DRYDOCK</small></h2></div>
+        <div class="dock-totals"><div><small>信用点 CREDITS</small><strong id="dock-credits">—</strong> <span>CR</span></div><div><small>最深纪录 DEEPEST</small><strong id="dock-depth">—</strong> <span>m</span></div></div>
+      </div>
+      <div class="dock-actions">
+        <div class="service-actions">
+          <button class="trim-button" type="button" data-service="repair">修复船体 <small>REPAIR</small></button>
+          <button class="trim-button" type="button" data-service="restock">补充诱饵 <small>RESTOCK</small></button>
+          <button class="trim-button" type="button" data-service="full">全面整备 <small>FULL SERVICE</small></button>
+        </div>
+        <p id="dock-notice" class="notice" role="status"></p>
+        <div class="dock-launch">
+          <button class="trim-button" type="button" data-action="daily">每日海沟 <small>DAILY TRENCH</small></button>
+          <button class="launch-button" type="button" data-action="dive">下潜探索 <small>DIVE</small> <i aria-hidden="true">↓</i></button>
+        </div>
+      </div>
+      <nav class="dock-tabs" role="tablist" aria-label="干船坞工作台">
+        <button type="button" role="tab" id="tab-refit" aria-controls="refit-pane" data-tab="refit" aria-selected="true">改装台 <small>REFIT</small></button>
+        <button type="button" role="tab" id="tab-vault" aria-controls="vault-pane" data-tab="vault" aria-selected="false" tabindex="-1">深渊图鉴与遗物 <small>VAULT &amp; FAUNA</small></button>
+        <button type="button" role="tab" id="tab-telemetry" aria-controls="telemetry-pane" data-tab="telemetry" aria-selected="false" tabindex="-1">黑匣子与每日榜单 <small>TELEMETRY &amp; DAILY</small></button>
+      </nav>
+      <div class="dock-content">
+        <section id="refit-pane" class="dock-pane refit-pane" role="tabpanel" aria-labelledby="tab-refit">
+          <figure class="blueprint panel">
+            <figcaption><span>潜钟09 / 系统剖面</span><small>VESSEL CUTAWAY</small></figcaption>
+            <div class="schematic" id="schematic"><img src="./assets/bathysphere-blueprint.jpg" alt="潜钟09青晒舰体剖面图" width="1376" height="768"><div id="hotspots" class="hotspots"></div></div>
+            <div class="blueprint-footer"><span id="schematic-selected"></span><span class="mono">B–09 / REFIT</span></div>
+            <div class="dock-condition" id="dock-condition"></div>
+          </figure>
+          <div class="upgrade-grid" id="upgrade-grid" aria-label="可改装系统"></div>
+        </section>
+        <section id="vault-pane" class="dock-pane vault-pane" role="tabpanel" aria-labelledby="tab-vault" hidden>
+          <div class="vault-panel panel"><h3>深渊遗物 <small>RELIC VAULT</small><span id="relic-count" class="mono"></span></h3><div class="relic-grid" id="relic-grid"></div></div>
+          <div class="fauna-panel panel">
+            <div class="fauna-plate"><img src="./assets/creature-plate.jpg" alt="淤泥潜猎者、伏特鳗群、盲眼回声利维坦与深渊拟态鮟鱇" width="1376" height="768"></div>
+            <div class="fauna-notes">
+              <h3>深渊生物 <small>FAUNA FIELD PLATE</small></h3>
+              <div class="fauna-grid">
+                <article><strong>淤泥潜猎者</strong><small>SILT STALKER</small><p>光照锁定 / 中声触发</p></article>
+                <article><strong>伏特鳗群</strong><small>VOLTAIC EELS</small><p>负载 &gt;65% / 吸附耗电</p></article>
+                <article><strong>盲眼回声利维坦</strong><small>ECHOLOCATION LEVIATHAN</small><p>纯声盲猎 / 诱饵可引</p></article>
+                <article><strong>深渊拟态鮟鱇</strong><small>CRYSTALLINE MIMIC</small><p>伪装水晶 / 2级声呐识破</p></article>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="telemetry-pane" class="dock-pane telemetry-pane" role="tabpanel" aria-labelledby="tab-telemetry" hidden>
+          <div class="telemetry-main panel">
+            <h3>最新航次 <small>BLACK BOX</small><span id="latest-dive" class="mono"></span></h3>
+            <div class="chart-frame"><canvas id="drydock-chart" aria-label="最新航次深度和船体曲线"></canvas></div>
+            <h3>近期航次 <small>DIVE LOG</small></h3>
+            <div id="dive-logs" class="dock-log"></div>
+          </div>
+          <div class="daily-panel panel">
+            <h3>每日海沟 <small>DAILY TRENCH</small></h3>
+            <div id="daily-seed" class="daily-seed mono"></div>
+            <div id="leaderboard" class="dock-log"></div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

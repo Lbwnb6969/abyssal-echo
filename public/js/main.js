@@ -1,0 +1,361 @@
+import { AbyssSimulation } from './engine/simulation.js';
+import { RELIC_DEFS } from './engine/constants.js';
+import { AbyssApi } from './api.js';
+import { AbyssAudioEngine } from './audio.js';
+import { AbyssRenderer } from './renderer.js';
+import { CockpitController } from './cockpit.js';
+import { DrydockController, drawTelemetry, durationText, outcomes } from './drydock.js';
+
+const get = selector => document.querySelector(selector);
+const app = get('#app');
+const playScreen = get('#play-screen');
+const titleScreen = get('#title-screen');
+const drydockScreen = get('#drydock-screen');
+const pauseOverlay = get('#pause-overlay');
+const summaryOverlay = get('#summary-overlay');
+const titleNotice = get('#title-notice');
+const manifestNotice = get('#manifest-notice');
+const manifestChart = get('#manifest-chart');
+const canvas = get('#ocean');
+const api = new AbyssApi();
+const audio = new AbyssAudioEngine();
+const renderer = new AbyssRenderer(canvas);
+const cockpit = new CockpitController(get('#cockpit'), command);
+const drydock = new DrydockController(drydockScreen, api, audio);
+const keys = new Set();
+const movement = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
+const bindings = {
+  Space: 'ping', KeyF: 'decoy', KeyQ: 'silent', KeyL: 'light', KeyE: 'pump', KeyR: 'dock',
+  Digit1: 'balanced', Digit2: 'full', Digit3: 'stealth',
+};
+const presets = {
+  balanced: { thrust: 60, light: 50, sonar: 50, pump: 15 },
+  full: { thrust: 100, light: 76, sonar: 55, pump: 15 },
+  stealth: { thrust: 25, light: 0, sonar: 32, pump: 12 },
+};
+const losses = { HULL_BREACHED: '船体失压 · HULL FAILURE', CRUSHED_BY_PRESSURE: '耐压壳压溃 · PRESSURE COLLAPSE',
+  OXYGEN_DEPLETED: '氧气耗尽 · O₂ DEPLETED', PREDATOR_ATTACK: '生物撞击 · PREDATOR STRIKE' };
+
+let state = 'TITLE';
+let sim = null;
+let snapshot = null;
+let manifest = null;
+let lastTime = performance.now();
+let aim = Math.PI / 2;
+let pointer = null;
+let cutterPointer = null;
+let paused = false;
+let busy = false;
+let manifestSave = null;
+let saveFailed = false;
+
+const piloting = () => state === 'PLAYING' && !paused && sim?.status === 'ACTIVE';
+
+function setState(next) {
+  state = next;
+  app.dataset.state = next;
+  titleScreen.hidden = next !== 'TITLE';
+  drydockScreen.hidden = next !== 'DRYDOCK';
+  playScreen.hidden = !['PLAYING', 'SUMMARY_OVERLAY'].includes(next);
+  summaryOverlay.hidden = next !== 'SUMMARY_OVERLAY';
+  paused = false;
+  pauseOverlay.hidden = true;
+  get('#cockpit').inert = next === 'SUMMARY_OVERLAY';
+  get('.cockpit-header').inert = next === 'SUMMARY_OVERLAY';
+  clearControls();
+  audio.setActive(next === 'PLAYING');
+}
+
+function clearControls() {
+  keys.clear();
+  if (cutterPointer !== null && canvas.hasPointerCapture(cutterPointer)) canvas.releasePointerCapture(cutterPointer);
+  cutterPointer = null;
+  pointer = null;
+  renderer.pointer = null;
+  sim?.setInput({ moveX: 0, moveY: 0, firingCutter: false });
+}
+
+function currentNotice() {
+  if (state === 'SUMMARY_OVERLAY') return manifestNotice;
+  if (state === 'DRYDOCK') return drydock.notice;
+  return titleNotice;
+}
+
+async function launch(mode, profileOverride = null) {
+  if (busy || (state === 'DRYDOCK' && drydock.busy)) return;
+  busy = true;
+  const notice = currentNotice();
+  notice.textContent = '准备下潜 · PREPARING';
+  try {
+    const [{ profile }, daily] = await Promise.all([
+      profileOverride ? { profile: profileOverride } : api.getProfile(),
+      mode === 'daily' ? api.getDaily() : null,
+    ]);
+    if (profile.hull <= 0) {
+      if (state !== 'DRYDOCK') await openDrydock(profile);
+      drydock.notice.textContent = '请先修复船体 · HULL SERVICE REQUIRED';
+      return;
+    }
+    const seed = daily?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
+    sim = new AbyssSimulation({ seed, mode, upgrades: profile.upgrades, hull: profile.hull, decoys: profile.decoys });
+    snapshot = sim.getStateSnapshot();
+    aim = snapshot.sub.aimAngle;
+    renderer.glitchUntil = 0;
+    cockpit.reset();
+    get('#dive-mode').textContent = mode === 'daily' ? '每日海沟 · ' + daily.dateKey : '自由航次 · STANDARD DIVE';
+    setState('PLAYING');
+    renderer.resize();
+    cockpit.update(snapshot, sim.canDock(), 0);
+    renderer.render(sim, snapshot);
+    audio.playDockHiss();
+    notice.textContent = '';
+    lastTime = performance.now();
+  } catch (error) {
+    notice.textContent = error.message;
+  } finally {
+    busy = false;
+  }
+}
+
+async function openDrydock(profile) {
+  setState('DRYDOCK');
+  audio.playDockHiss();
+  await drydock.enter(profile);
+}
+
+function syncMute() {
+  const muted = audio.isMuted();
+  for (const button of document.querySelectorAll('[data-action="mute"]')) {
+    button.setAttribute('aria-pressed', String(muted));
+    button.querySelector('span').textContent = muted ? '静音 MUTED' : '音频 AUDIO';
+  }
+}
+
+function toggleMute() {
+  audio.setMuted(!audio.isMuted());
+  audio.playUiClick();
+  syncMute();
+}
+
+function togglePause() {
+  if (state !== 'PLAYING') return;
+  paused = !paused;
+  audio.playUiClick();
+  audio.setActive(!paused);
+  clearControls();
+  pauseOverlay.hidden = !paused;
+  get('#cockpit').inert = paused;
+  get('.cockpit-header').inert = paused;
+  if (paused) pauseOverlay.querySelector('[data-action="pause"]').focus();
+  else document.activeElement?.blur();
+  lastTime = performance.now();
+}
+
+function command(name, channel, value) {
+  if (!piloting()) return;
+  if (name === 'dock') {
+    const summary = sim.extractAndFinish();
+    if (summary) {
+      audio.playDockHiss();
+      endDive(summary);
+    }
+  } else if (name === 'ping') sim.triggerPing();
+  else if (name === 'decoy') sim.launchDecoy(aim);
+  else if (name === 'silent') sim.toggleSilentRunning();
+  else if (name === 'light') sim.toggleFloodlight();
+  else if (name === 'pump') sim.toggleBilgePump();
+  else if (name === 'power') {
+    sim.setPowerAllocation(channel, value);
+    cockpit.setPreset(null);
+  } else if (Object.hasOwn(presets, name)) {
+    sim.setInput({ powerAlloc: presets[name] });
+    cockpit.setPreset(name);
+    audio.playUiClick();
+  }
+}
+
+function fillManifest(summary) {
+  const [title, stamp] = outcomes[summary.outcome];
+  get('#manifest-title').textContent = title;
+  get('#manifest-outcome').textContent = stamp;
+  get('#manifest-outcome').dataset.outcome = summary.outcome;
+  const metric = (label, value, unit) =>
+    '<div><small>' + label + '</small><strong class="mono">' + value + '</strong><span>' + unit + '</span></div>';
+  get('#manifest-metrics').innerHTML =
+    metric('最深 DEPTH', Math.round(summary.maxDepth), 'm') +
+    metric('航时 TIME', durationText(summary.durationSec), '') +
+    metric('货物 CARGO', summary.outcome === 'EXTRACTED' ? summary.cargoCount : 0, '') +
+    metric('打捞收益 HAUL', '+' + summary.creditsEarned, 'CR');
+  const relics = RELIC_DEFS.filter(relic => summary.relicsFound.includes(relic.id));
+  get('#manifest-relics').textContent = summary.outcome === 'DESTROYED'
+    ? losses[summary.causeOfLoss] ?? '船体失事 · VESSEL LOST'
+    : '遗物 RELICS  /  ' + (relics.length ? relics.map(relic => relic.zhName).join(' · ') : '—');
+}
+
+function recordFinalSample(summary) {
+  const sub = sim.sub;
+  const final = { t: summary.durationSec, depth: sub.depthMeters, hull: sub.hull, noiseDb: sub.noiseDb };
+  if (summary.telemetrySamples.at(-1)?.t === final.t) summary.telemetrySamples[summary.telemetrySamples.length - 1] = final;
+  else summary.telemetrySamples.push(final);
+}
+
+function saveManifest() {
+  saveFailed = false;
+  manifestNotice.textContent = '写入黑匣子 · LOGGING';
+  manifestSave = api.completeDive(manifest).then(({ profile }) => {
+    manifestNotice.textContent = '黑匣子已写入 · LOGGED';
+    return profile;
+  }, error => {
+    saveFailed = true;
+    manifestNotice.textContent = error.message;
+    return null;
+  });
+  return manifestSave;
+}
+
+function endDive(summary) {
+  if (state !== 'PLAYING') return;
+  recordFinalSample(summary);
+  manifest = summary;
+  saveManifest();
+  setState('SUMMARY_OVERLAY');
+  fillManifest(manifest);
+  drawTelemetry(manifestChart, manifest.telemetrySamples, sim.stats.maxHull);
+  summaryOverlay.querySelector('[data-action="drydock"]').focus();
+}
+
+async function leaveManifest(action) {
+  if (busy) return;
+  busy = true;
+  const profile = await manifestSave;
+  if (action === 'drydock') {
+    const message = saveFailed ? manifestNotice.textContent : '';
+    await openDrydock(profile);
+    if (message) drydock.notice.textContent = message;
+    busy = false;
+  } else {
+    busy = false;
+    await launch(manifest.mode, profile);
+  }
+}
+
+function abortDive() {
+  const summary = sim.getDiveSummary();
+  summary.outcome = 'ABORTED';
+  endDive(summary);
+}
+
+new ResizeObserver(() => {
+  if (state === 'SUMMARY_OVERLAY' && manifest) drawTelemetry(manifestChart, manifest.telemetrySamples, sim.stats.maxHull);
+}).observe(manifestChart.parentElement);
+
+app.addEventListener('click', async event => {
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (!action) return;
+  if (action === 'mute') { toggleMute(); return; }
+  if (action === 'pause') { togglePause(); return; }
+  if (busy) return;
+  if (state === 'SUMMARY_OVERLAY' && (action === 'drydock' || action === 'again')) {
+    await leaveManifest(action);
+  } else if (action === 'dive' || action === 'daily') {
+    audio.playUiClick();
+    await launch(action === 'daily' ? 'daily' : 'standard');
+  } else if (action === 'drydock') {
+    busy = true;
+    await openDrydock();
+    busy = false;
+  } else if (action === 'abort' && paused) {
+    audio.playUiClick();
+    abortDive();
+  } else if (action === 'title') {
+    audio.playUiClick();
+    let message = '';
+    if (paused) {
+      abortDive();
+      busy = true;
+      await manifestSave;
+      busy = false;
+      if (saveFailed) message = manifestNotice.textContent;
+    }
+    setState('TITLE');
+    titleNotice.textContent = message;
+    titleScreen.querySelector('[data-action="dive"]').focus();
+  }
+});
+
+const unlock = () => { audio.unlock(); };
+document.addEventListener('pointerdown', unlock, { capture: true });
+document.addEventListener('keydown', unlock, { capture: true });
+
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code === 'KeyM' && !event.repeat) { toggleMute(); return; }
+  if (event.code === 'Escape' && state === 'PLAYING') {
+    event.preventDefault();
+    if (!event.repeat) togglePause();
+    return;
+  }
+  if (!piloting() || event.target.matches('input[type="range"]') && event.code.startsWith('Arrow')) return;
+  if (movement.has(event.code)) {
+    event.preventDefault();
+    keys.add(event.code);
+  } else if (Object.hasOwn(bindings, event.code)) {
+    event.preventDefault();
+    if (!event.repeat) command(bindings[event.code]);
+  }
+});
+document.addEventListener('keyup', event => keys.delete(event.code));
+window.addEventListener('blur', clearControls);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && piloting()) togglePause();
+});
+
+function updatePointer(event) {
+  pointer = { x: event.clientX, y: event.clientY };
+  aim = renderer.aimAngle(pointer.x, pointer.y, snapshot);
+  const rect = canvas.getBoundingClientRect();
+  renderer.pointer = { x: pointer.x - rect.left, y: pointer.y - rect.top };
+}
+
+canvas.addEventListener('pointermove', event => { if (piloting()) updatePointer(event); });
+canvas.addEventListener('pointerdown', event => {
+  if (!piloting()) return;
+  updatePointer(event);
+  if (event.button === 0 && cutterPointer === null) {
+    canvas.setPointerCapture(event.pointerId);
+    cutterPointer = event.pointerId;
+  }
+  if (event.button === 2) command('decoy');
+  event.preventDefault();
+});
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+canvas.addEventListener('pointerleave', () => { renderer.pointer = null; pointer = null; });
+function releaseCutter(event) {
+  if (event.pointerId === cutterPointer) cutterPointer = null;
+}
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(name, releaseCutter);
+
+const axis = (positive, alternatePositive, negative, alternateNegative) =>
+  Number(keys.has(positive) || keys.has(alternatePositive)) - Number(keys.has(negative) || keys.has(alternateNegative));
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.075, Math.max(0, (now - lastTime) / 1000));
+  lastTime = now;
+  if (state !== 'PLAYING' || paused) return;
+  if (pointer) aim = renderer.aimAngle(pointer.x, pointer.y, snapshot);
+  sim.setInput({ moveX: axis('KeyD', 'ArrowRight', 'KeyA', 'ArrowLeft'), moveY: axis('KeyS', 'ArrowDown', 'KeyW', 'ArrowUp'),
+    aimAngle: aim, firingCutter: cutterPointer !== null });
+  const events = sim.step(dt);
+  snapshot = sim.getStateSnapshot();
+  audio.handleEvents(events);
+  audio.update(snapshot, dt);
+  renderer.handleEvents(events, snapshot.time);
+  cockpit.handleEvents(events, snapshot.time);
+  renderer.render(sim, snapshot);
+  cockpit.update(snapshot, sim.canDock(), dt);
+  if (snapshot.status === 'DESTROYED') endDive(sim.getDiveSummary());
+}
+
+syncMute();
+requestAnimationFrame(frame);
