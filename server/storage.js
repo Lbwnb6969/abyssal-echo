@@ -3,7 +3,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  UPGRADE_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, getUpgradeStats, clamp, WORLD_HEIGHT, PX_PER_METER,
+  UPGRADE_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, BOUNTY_DEFS, evaluateBounties,
+  getUpgradeStats, clamp, WORLD_HEIGHT, PX_PER_METER,
 } from '../public/js/engine/constants.js';
 
 const DEFAULT_DATA_FILE = fileURLToPath(new URL('../data/store.json', import.meta.url));
@@ -25,6 +26,8 @@ function createDefaultData() {
       hull: maxHull,
       decoys: maxDecoys,
       discoveredRelics: [],
+      completedBounties: [],
+      abyssalMaster: false,
       totalDives: 0,
       totalExtracted: 0,
       deepestMeters: 0,
@@ -35,12 +38,21 @@ function createDefaultData() {
   };
 }
 
+function bountyProgress(profile) {
+  return {
+    completedBounties: Array.isArray(profile.completedBounties) ? profile.completedBounties : [],
+    abyssalMaster: !!profile.abyssalMaster,
+  };
+}
+
 export function enrichProfile(profile) {
   const stats = getUpgradeStats(profile.upgrades);
   const { maxHull, maxDecoys, crushDepth } = stats;
   return {
     ...profile,
+    ...bountyProgress(profile),
     stats,
+    ballastCharges: stats.ballastCharges,
     maxHull,
     maxDecoys,
     crushDepth,
@@ -102,6 +114,9 @@ function sanitizeDive(payload, profile) {
     durationSec: boundedNumber(payload.durationSec),
     creditsEarned: extracted ? Math.trunc(boundedNumber(payload.creditsEarned)) : 0,
     cargoCount: Math.trunc(boundedNumber(payload.cargoCount, cargoCapacity)),
+    vaultsBreached: Math.trunc(boundedNumber(payload.vaultsBreached, 64)),
+    alertsTriggered: Math.trunc(boundedNumber(payload.alertsTriggered, 10000)),
+    choirHeartExtracted: extracted && !!payload.choirHeartExtracted,
     relicsFound: extracted && Array.isArray(relicsFound)
       ? [...new Set(relicsFound.filter(id => RELIC_IDS.has(id)))] : [],
     causeOfLoss: typeof causeOfLoss === 'string' ? causeOfLoss.trim().slice(0, 160) || null : null,
@@ -118,7 +133,9 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
 
   async function readData() {
     try {
-      return JSON.parse(await readFile(file, 'utf8'));
+      const data = JSON.parse(await readFile(file, 'utf8'));
+      Object.assign(data.profile, bountyProgress(data.profile));
+      return data;
     } catch (error) {
       if (error.code === 'ENOENT') return createDefaultData();
       throw error;
@@ -240,8 +257,16 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
         profile.totalDives += 1;
         profile.deepestMeters = Math.max(profile.deepestMeters, maxDepth);
 
+        const newlyCompletedBounties = outcome === 'EXTRACTED'
+          ? evaluateBounties(diveRecord).filter(id => !profile.completedBounties.includes(id)) : [];
+        const bountyCredits = BOUNTY_DEFS.reduce((sum, { id, reward }) =>
+          sum + (newlyCompletedBounties.includes(id) ? reward : 0), 0);
+        Object.assign(diveRecord, { newlyCompletedBounties, bountyCredits });
+        profile.completedBounties.push(...newlyCompletedBounties);
+        if (profile.completedBounties.includes('abyssal_choir')) profile.abyssalMaster = true;
+
         if (outcome === 'EXTRACTED') {
-          profile.credits = Math.min(Number.MAX_SAFE_INTEGER, profile.credits + creditsEarned);
+          profile.credits = Math.min(Number.MAX_SAFE_INTEGER, profile.credits + creditsEarned + bountyCredits);
           profile.totalExtracted += 1;
           profile.bestHaul = Math.max(profile.bestHaul, creditsEarned);
           profile.discoveredRelics = [...new Set([...profile.discoveredRelics, ...diveRecord.relicsFound])];
@@ -264,7 +289,7 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
           if (leaderboard.length > 20) leaderboard.length = 20;
         }
 
-        return { profile: enrichProfile(profile), diveRecord };
+        return { profile: enrichProfile(profile), diveRecord, newlyCompletedBounties, bountyCredits };
       });
     },
 

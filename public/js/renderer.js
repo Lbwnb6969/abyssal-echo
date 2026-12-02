@@ -7,7 +7,8 @@ const mix = (a, b, t) => a + (b - a) * t;
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const water = STRATA.map(s => ({ ...s, top: rgb(s.waterTop), bottom: rgb(s.waterBottom) }));
 const hydrophones = { vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
-  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff' };
+  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', beacon: '#ffcf66', choir: '#ffe68c' };
+const echoColors = { relic: '#ffe28d', choir_heart: hydrophones.choir, vault: '#dbac6c', beacon: hydrophones.beacon };
 
 function line(ctx, color, width, ...points) {
   ctx.beginPath();
@@ -104,6 +105,7 @@ export class AbyssRenderer {
     this.mask = document.createElement('canvas');
     this.dark = this.mask.getContext('2d');
     this.glitchUntil = 0;
+    this.diveTransition = 0;
     this.pointer = null;
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
@@ -127,6 +129,10 @@ export class AbyssRenderer {
     for (const event of events) {
       if (event.type === 'EEL_ZAP' || event.type === 'THERMAL_TRIP') this.glitchUntil = time + 0.44;
     }
+  }
+
+  setDiveTransition(progress) {
+    this.diveTransition = Number.isFinite(progress) ? clamp(progress, 0, 1) : 0;
   }
 
   project(x, y, camera) {
@@ -161,17 +167,25 @@ export class AbyssRenderer {
     this.ocean(ctx, camera, time);
     this.ridges(ctx, camera);
     this.world(ctx, camera);
+    for (const c of snapshot.currents ?? []) {
+      if (this.visible(c, Math.max(c.width, c.height) / 2)) this.current(ctx, c, sub, time);
+    }
     for (const v of vents) if (this.visible(v, 140, v.plumeHeight + 40)) this.vent(ctx, v, time);
     for (const w of wrecks) if (this.visible(w, 120)) this.wreck(ctx, w);
     for (const f of flora) if (this.visible(f, 65)) this.flora(ctx, f, time);
     this.terrain(ctx, sim.world, snapshot.stratum);
     if (this.visible(DOCK_ZONE, 165)) this.gantry(ctx, time);
-    for (const n of nodes) if (!n.harvested && this.visible(n, 60)) this.node(ctx, n, time);
+    for (const v of snapshot.vaults ?? []) if (this.visible(v, 65)) this.vault(ctx, v, time);
+    for (const b of snapshot.beacons ?? []) if (this.visible(b, 92)) this.beacon(ctx, b);
+    for (const n of nodes) if (!n.harvested && this.visible(n, n.kind === 'choir_heart' ? 100 : 60)) this.node(ctx, n, time);
     for (const c of creatures) if (this.visible(c, c.type === 'LEVIATHAN' ? 240 : 60)) this.creature(ctx, c, time);
     for (const d of decoys) if (this.visible(d, 140)) this.flare(ctx, d, time);
-    this.vessel(ctx, sub, time);
+    this.reel(ctx, snapshot);
+    const cutVault = sub.cuttingVault && snapshot.vaults?.find(v => v.id === sub.cutterTarget?.id);
+    this.vessel(ctx, sub, time, cutVault);
     this.particles(ctx, particles);
     this.lighting(ctx, snapshot);
+    this.discharges(ctx, snapshot);
     this.sonar(ctx, snapshot);
     this.screen(ctx);
     this.glass(ctx, snapshot, sim.canDock());
@@ -331,23 +345,31 @@ export class AbyssRenderer {
     if (this.rockCache?.world !== world || this.rockCache.key !== key) {
       this.rockCache = { world, key, ...this.rockPaths(world, fromX, toX, fromY, toY) };
     }
-    const { base, shades, bands, faults, bevel, rim, chips } = this.rockCache;
+    const { base, beds, bands, faults, veins, bevel, rim, chips } = this.rockCache;
     const top = Math.max(0, b.top);
     const stone = ctx.createLinearGradient(0, top, 0, Math.max(top + 1, b.bottom));
     stone.addColorStop(0, stratum.rockColor);
     stone.addColorStop(1, '#0b1421');
     ctx.fillStyle = stone;
     ctx.fill(base);
-    ['#03080d25', '#03080d52', '#6c817624', '#78949516'].forEach((color, i) => {
-      ctx.fillStyle = color;
-      ctx.fill(shades[i]);
-    });
+    ctx.save();
+    ctx.clip(base);
+    ctx.fillStyle = '#040a115e';
+    ctx.fill(beds);
     ctx.strokeStyle = stratum.rockHighlight + '38';
     ctx.lineWidth = 0.85;
     ctx.stroke(bands);
     ctx.strokeStyle = '#050a10b0';
     ctx.lineWidth = 1.35;
     ctx.stroke(faults);
+    if (stratum.id === 2 || stratum.id === 4) {
+      ctx.strokeStyle = stratum.id === 2 ? '#dc6f2d45' : '#997dc85c';
+      ctx.lineWidth = 3.4;
+      ctx.stroke(veins);
+      ctx.strokeStyle = stratum.id === 2 ? '#e5a75f99' : '#d3b5938c';
+      ctx.lineWidth = 0.75;
+      ctx.stroke(veins);
+    }
     ctx.fillStyle = stratum.rockHighlight + '8c';
     ctx.fill(bevel);
     ctx.strokeStyle = stratum.rockHighlight + 'c9';
@@ -356,41 +378,56 @@ export class AbyssRenderer {
     ctx.strokeStyle = '#070f16b6';
     ctx.lineWidth = 0.85;
     ctx.stroke(chips);
+    ctx.restore();
   }
 
   rockPaths(world, fromX, toX, fromY, toY) {
     const s = world.cellSize;
-    const base = new Path2D(), shades = Array.from({ length: 4 }, () => new Path2D());
-    const bands = new Path2D(), faults = new Path2D();
+    const base = new Path2D(), beds = new Path2D(), bands = new Path2D();
+    const faults = new Path2D(), veins = new Path2D();
     for (let y = fromY; y <= toY; y++) {
+      // Continuous folded bedding crosses cell boundaries at the same elevation.
+      const bedY = x => y * s + 17 * Math.sin(x * 0.33 + y * 0.13) + 6 * Math.sin(x * 0.81 + y * 0.29);
+      beds.moveTo(fromX * s, bedY(fromX));
+      for (let x = fromX; x <= toX; x++) beds.lineTo((x + 1) * s, bedY(x + 1));
+      for (let x = toX + 1; x >= fromX; x--) beds.lineTo(x * s, bedY(x) + 4 + grain(x, y) * 8);
+      beds.closePath();
       for (let x = fromX; x <= toX; x++) {
-        if (!world.grid[y * world.cols + x]) continue;
+        const polygons = world.getCellRockPolygons(x, y);
+        if (!polygons.length) continue;
+        for (const poly of polygons) {
+          base.moveTo(...poly[0]);
+          for (let i = 1; i < poly.length; i++) base.lineTo(...poly[i]);
+          base.closePath();
+        }
         const px = x * s, py = y * s;
         const n = grain(x, y);
-        base.rect(px, py, s, s);
-        const shade = shades[Math.floor(n * shades.length)];
-        shade.moveTo(px, py + s * n);
-        shade.lineTo(px + s * 0.62, py + s * 0.31);
-        shade.lineTo(px + s, py + s * (1 - n));
-        shade.lineTo(px + s, py + s);
-        shade.lineTo(px, py + s);
-        shade.closePath();
         for (let j = 0; j < 3; j++) {
-          const phase = (y * 2 + j) * 0.45;
-          const level = py + 6 + j * 11;
-          bands.moveTo(px, level + Math.sin(x * 0.61 + phase) * 5);
-          bands.quadraticCurveTo(px + s * 0.52, level + (n - 0.5) * 13,
-            px + s, level + Math.sin((x + 1) * 0.61 + phase) * 5);
+          const layer = 2 + j * s * 0.29;
+          bands.moveTo(px, bedY(x) + layer);
+          bands.quadraticCurveTo(px + s * 0.52, bedY(x + 0.5) + layer + (n - 0.5) * 4, px + s, bedY(x + 1) + layer);
         }
         if (n > 0.78) {
-          faults.moveTo(px + s * 0.2, py);
-          faults.lineTo(px + s * 0.59, py + s * 0.52);
-          faults.lineTo(px + s * 0.48, py + s);
+          const ox = px + s * grain(x + 4, y), oy = py + s * grain(x, y + 6);
+          const dip = (grain(x - 3, y) - 0.5) * s;
+          const tip = [ox + dip * 0.8, oy + s * (0.45 + grain(x, y + 3))];
+          const joint = [ox + dip, oy + s * 0.41];
+          faults.moveTo(ox, oy);
+          faults.lineTo(...joint);
+          faults.lineTo(...tip);
+          if (n > 0.9) {
+            veins.moveTo(mix(ox, joint[0], 0.3), mix(oy, joint[1], 0.3));
+            veins.lineTo(...joint);
+            veins.lineTo(mix(joint[0], tip[0], 0.72), mix(joint[1], tip[1], 0.72));
+            veins.moveTo(...joint);
+            veins.lineTo(joint[0] - dip * 0.72, joint[1] + s * 0.14);
+          }
         }
       }
     }
     const rim = new Path2D(), bevel = new Path2D(), chips = new Path2D();
-    for (const edge of world.getSegmentsInBounds(fromX * s, fromY * s, (toX + 1) * s, (toY + 1) * s)) {
+    const edges = world.getSegmentsInBounds(fromX * s, fromY * s, (toX + 1) * s, (toY + 1) * s);
+    for (const edge of edges) {
       const { x1, y1, x2, y2, nx, ny } = edge;
       if (y1 === 0 && y2 === 0) continue;
       const sx = -nx, sy = -ny;
@@ -409,7 +446,138 @@ export class AbyssRenderer {
         chips.lineTo(x + sx * (3 + n * 9) + (x2 - x1) * n / 5, y + sy * (3 + n * 9) + (y2 - y1) * n / 5);
       }
     }
-    return { base, shades, bands, faults, rim, bevel, chips };
+    return { base, beds, bands, faults, veins, rim, bevel, chips, edges };
+  }
+
+  current(ctx, c, sub, t, xenon = null) {
+    const rx = c.width / 2, ry = c.height / 2;
+    const flow = Math.hypot(c.vx / rx, c.vy / ry);
+    if (!flow) return;
+    const dx = c.vx / rx / flow, dy = c.vy / ry / flow;
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.globalAlpha = sub.inCurrent && Math.abs(sub.x - c.x) < rx && Math.abs(sub.y - c.y) < ry ? 1 : 0.65;
+    for (let i = 0; i < 11; i++) {
+      const offset = (i - 5) * 0.17;
+      const reach = Math.sqrt(1 - offset * offset) * 0.92;
+      const point = u => {
+        const cross = offset + 0.033 * Math.sin(4 * u - t * flow + i * 0.3);
+        return [rx * (dx * u - dy * cross), ry * (dy * u + dx * cross)];
+      };
+      if (!xenon) {
+        const start = point(-reach), end = point(reach);
+        const filament = ctx.createLinearGradient(...start, ...end);
+        filament.addColorStop(0, '#87bdb700');
+        filament.addColorStop(0.52, '#87bdb728');
+        filament.addColorStop(1, '#87bdb700');
+        ctx.beginPath();
+        ctx.moveTo(...start);
+        for (let j = 1; j <= 14; j++) ctx.lineTo(...point(reach * (j / 7 - 1)));
+        ctx.strokeStyle = filament;
+        ctx.lineWidth = 0.7 + grain(i, c.y) * 1.5;
+        ctx.stroke();
+      }
+      const phase = fract(t * flow / (2 * reach) + grain(i, c.x));
+      const u = reach * (1.9 * phase - 0.95);
+      const strength = Math.sin(phase * Math.PI);
+      const pigment = xenon ? 'rgba(255,221,156,' + strength * xenon.brightness * 0.74 + ')' : 'rgba(170,200,193,' + strength * 0.55 + ')';
+      line(ctx, pigment, 0.9, point(u - 0.05), point(u));
+    }
+    ctx.restore();
+  }
+
+  vault(ctx, v, t) {
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    const plate = ctx.createLinearGradient(-20, -24, 16, 26);
+    plate.addColorStop(0, '#857868');
+    plate.addColorStop(0.38, '#42494a');
+    plate.addColorStop(1, '#24252a');
+    shape(ctx, '#292b2b', [-32, -17], [-22, -30], [23, -29], [32, -19], [31, 21], [18, 29], [-27, 25]);
+    shape(ctx, plate, [-26, -17], [-17, -24], [17, -24], [26, -15], [25, 18], [15, 24], [-25, 22]);
+    for (const x of [-21, 21]) for (const y of [-16, 0, 17]) bolt(ctx, x, y, 1.7);
+    circle(ctx, 0, 0, 18.5, '#0a1012', '#a18864', 1.8);
+    if (v.opened) {
+      circle(ctx, 1, 1, 15, '#03090d', '#352d27', 2);
+      shape(ctx, '#564d40', [-17, -7], [-12, -11], [-14, 1], [-8, 7], [-13, 14], [-18, 8]);
+      for (let i = 0; i < 8; i++) {
+        const p = fract(t * 0.65 + i / 8);
+        ctx.globalAlpha = Math.sin(Math.PI * p) * 0.65;
+        circle(ctx, (grain(i, v.x) - 0.5) * 18 + Math.sin(5 * p + i) * 3, -p * 55, 1 + 1.7 * p, null, '#b3d6d3', 0.65);
+      }
+    } else {
+      circle(ctx, 0, 0, 16, plate, '#252723', 1.5);
+      for (let i = 0; i < 5; i++) {
+        const a = i * TAU / 5;
+        line(ctx, '#ac8960', 2, [0, 0], [9 * Math.cos(a), 9 * Math.sin(a)]);
+      }
+      circle(ctx, 0, 0, 9, null, '#b49168', 2);
+      bolt(ctx, 0, 0, 2.5);
+      circle(ctx, 13, -19, 1.7, Math.sin(t * 2.1 + v.x) > 0.35 ? '#ffca65' : '#784b27');
+      if (v.cutProgress > 0) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, -Math.PI / 2, -Math.PI / 2 + TAU * v.cutProgress);
+        ctx.strokeStyle = '#ff772e';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = '#fff0c4';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  beacon(ctx, b) {
+    const bob = 2.3 * Math.sin(b.age * 1.9);
+    ctx.save();
+    ctx.translate(b.x, b.y + bob);
+    line(ctx, '#111e22', 2.4, [0, 6], [1, 21], [-2, 37], [0, 54 - bob]);
+    line(ctx, '#726f595c', 0.7, [0, 7], [0, 21], [-3, 37], [-1, 54 - bob]);
+    ellipse(ctx, 0, 54 - bob, 5, 2.4, '#323735');
+    ellipse(ctx, 0, 0, 7, 10, '#a2814e');
+    line(ctx, '#e2bf80', 1.6, [-6, -1], [6, -1]);
+    line(ctx, '#3a3a33', 3, [-5, 6], [5, 6]);
+    circle(ctx, 0, -9, 3.2, '#ffce7a', '#634e31');
+    ctx.restore();
+  }
+
+  choirHeart(ctx, r, t) {
+    const breath = 0.9 + 0.1 * Math.sin(t * 1.7);
+    glow(ctx, 0, -r * 1.3, r * 4.4 * breath, '#fff0b16b', '#e0b46924', '#bc8ce000');
+    const facet = ctx.createLinearGradient(-14, -r * 3.85, 16, 9);
+    facet.addColorStop(0, '#f6eac6');
+    facet.addColorStop(0.36, '#d0b48d');
+    facet.addColorStop(0.72, '#7c6d95');
+    facet.addColorStop(1, '#37304e');
+    shape(ctx, '#3b3648', [-26, 3], [-16, -6], [12, -9], [25, 4], [18, 13], [-19, 15]);
+    for (let i = -2; i <= 2; i++) {
+      const x = i * r * 0.45, foot = 6 - Math.abs(i) * 1.8;
+      const tip = -r * (3.9 - Math.abs(i) * 0.99 + 0.13 * Math.sin(i));
+      const lean = x * 0.53 + 2.5;
+      shape(ctx, '#594d7b', [x - 6, foot], [x - 6 + lean, tip + 11], [x + lean, tip], [x + 7 + lean, tip + 13], [x + 7, foot - 2]);
+      shape(ctx, facet, [x - 6, foot], [x - 6 + lean, tip + 11], [x + lean, tip], [x + 1, foot + 3]);
+      line(ctx, '#fae5bd', 0.85, [x + 1, foot + 3], [x + lean, tip], [x + 7 + lean, tip + 13]);
+      for (let j = 1; j < 5; j++) {
+        const h = fract(t * 0.12 + j / 4 + i * 0.14);
+        const u = x + h * lean, y = mix(foot - 3, tip + 15, h);
+        line(ctx, 'rgba(255,223,154,' + breath * Math.sin(Math.PI * h) * 0.75 + ')', 0.8, [u - 4, y + 2], [u, y - 1], [u + 4, y]);
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = t * 0.32 + i * 1.1;
+      ctx.beginPath();
+      ctx.ellipse(0, -r, r * (1.12 + i * 0.39), r * (0.23 + i * 0.11), Math.sin(a) * 0.45, a, a + TAU * 0.92);
+      ctx.strokeStyle = i % 2 ? '#c3a4f99c' : '#f4dba3a3';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
+    for (let i = 0; i < 16; i++) {
+      const p = fract(t * 0.19 + grain(i, 9));
+      ctx.globalAlpha = Math.sin(Math.PI * p) * breath;
+      circle(ctx, (grain(i, 5) - 0.5) * r * 2.8 + 3 * Math.sin(t + i), -r * p * 4.2, 0.6 + grain(i, 3), '#ffe7aa');
+    }
+    ctx.globalAlpha = 1;
   }
 
   gantry(ctx, t) {
@@ -453,7 +621,9 @@ export class AbyssRenderer {
     ctx.save();
     ctx.translate(n.x, n.y);
     const r = n.radius;
-    if (n.kind === 'relic') {
+    if (n.kind === 'choir_heart') {
+      this.choirHeart(ctx, r, t);
+    } else if (n.kind === 'relic') {
       const pulse = 0.5 + Math.sin(t * 3) * 0.25;
       glow(ctx, 0, 0, r * 3.5, '#ffc958b0', '#f0a53750', '#ffbf4900');
       circle(ctx, 0, 0, r * (1.55 + pulse * 0.3), null, '#ffd98052', 0.7);
@@ -511,9 +681,11 @@ export class AbyssRenderer {
         const y = m.dy * 1.6 + Math.cos(t * 1.5 + m.phase) * 6;
         const r = 3 + m.radius * 1.5 + Math.sin(t * 3.25 + m.phase);
         glow(ctx, x, y, r * 3, '#54f8df8a', '#728efa35', '#65bcff00');
+        const alarm = c.panicTimer > 0 && Math.sin(t * 13 + m.phase) > -0.3;
+        if (alarm) glow(ctx, x, y, r * 3.8, '#b5fff2cc', '#4df2d84a', '#54eade00');
         const bell = ctx.createLinearGradient(x, y - r, x, y + r);
         bell.addColorStop(0, '#c4fff2d9');
-        bell.addColorStop(0.58, '#67c6ffa0');
+        bell.addColorStop(0.58, alarm ? '#88ffe2ea' : '#67c6ffa0');
         bell.addColorStop(1, '#8b69d46d');
         ellipse(ctx, x, y, r, r * 0.63, bell);
         for (let i = -2; i <= 2; i++) {
@@ -557,6 +729,14 @@ export class AbyssRenderer {
         ctx.stroke();
       }
     } else if (c.type === 'MIMIC' && c.state === 'disguised') {
+      if (c.tremor > 0) {
+        const breath = Math.sin(t * 4.8 + c.phase) * c.tremor * 0.085;
+        ctx.scale(1 - breath * 0.6, 1 + breath);
+        const p = fract(t * 0.62 + c.phase);
+        ctx.globalAlpha = Math.sin(p * Math.PI) * c.tremor;
+        circle(ctx, 4 + Math.sin(t * 1.3) * 2, -12 - p * 12, 1.4, '#bde8ba');
+        ctx.globalAlpha = 1;
+      }
       crystal(ctx, 13, '#68d7ff', t + c.phase);
       if (c.mimicDetected) {
         ctx.globalAlpha = 0.34 + Math.sin(t * 11) * 0.24;
@@ -566,9 +746,16 @@ export class AbyssRenderer {
     } else {
       ctx.rotate(c.heading);
       const mimic = c.type === 'MIMIC';
-      const wag = Math.sin(t * (c.state === 'lunge' ? 14 : 7) + c.phase) * 6;
+      const fleeing = c.type === 'STALKER' && c.state === 'flee';
+      const wag = Math.sin(t * (c.state === 'lunge' || fleeing ? 14 : 7) + c.phase) * 6;
+      if (fleeing) for (let i = 0; i < 12; i++) {
+        const p = fract(t * 1.6 + i / 12);
+        ctx.globalAlpha = (1 - p) * 0.65;
+        circle(ctx, -26 - 43 * p, wag * (1 - p) + (grain(i, c.phase) - 0.5) * 24 * p, 0.7 + p * 1.6, null, '#b4cbc7', 0.7);
+      }
+      ctx.globalAlpha = 1;
       shape(ctx, '#263842', [-8, -3], [-23, wag - 2], [-38, wag - 13], [-33, wag + 1], [-41, wag + 8], [-22, wag + 4], [-8, 4]);
-      shape(ctx, '#51616a', [-8, 2], [-12, 18], [7, 8], [12, 3]);
+      shape(ctx, '#51616a', [-8, 2], fleeing ? [-22, 8] : [-12, 18], [7, 8], [12, 3]);
       const skin = ctx.createLinearGradient(0, -15, 0, 12);
       skin.addColorStop(0, mimic ? '#416963' : '#7b7f6e');
       skin.addColorStop(0.46, '#303e45');
@@ -583,7 +770,7 @@ export class AbyssRenderer {
       ctx.fill();
       for (let i = 0; i < 4; i++) {
         const x = -16 + i * 6;
-        shape(ctx, '#414d51', [x, -5 - i], [x - 5, -15 - i * 2], [x + 6, -7 - i]);
+        shape(ctx, '#414d51', [x, -5 - i], fleeing ? [x - 10, -9 - i] : [x - 5, -15 - i * 2], [x + 6, -7 - i]);
         line(ctx, '#9ba19577', 0.65, [x + 3, -4], [x, 2], [x - 2, 4]);
       }
       if (mimic) {
@@ -670,10 +857,33 @@ export class AbyssRenderer {
     ctx.globalAlpha = 1;
   }
 
-  vessel(ctx, sub, t) {
+  reel(ctx, { sub, reelingLoot = [], time }) {
+    const roll = sub.tilt || 0;
+    const hatch = [sub.x - 24 * Math.sin(roll), sub.y + 24 * Math.cos(roll)];
+    for (const item of reelingLoot) {
+      const point = [item.x, item.y];
+      line(ctx, '#a17855', 2.4, hatch, point);
+      arcWire(ctx, ...hatch, ...point, Math.floor(time * 36), 3);
+      ctx.strokeStyle = '#ffe2aa';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.save();
+      ctx.translate(...point);
+      ctx.rotate(item.age * 4);
+      if (item.kind === 'relic') {
+        circle(ctx, 0, 0, item.radius * 0.6, '#97754d', '#ffdaa1', 1.3);
+        bolt(ctx, 0, 0, 2);
+      } else crystal(ctx, item.radius * 0.64, item.color, time);
+      ctx.restore();
+    }
+  }
+
+  vessel(ctx, sub, t, cutVault) {
     const { x, y, aimAngle: a, throttle, silentRunning, lightActive, cutterTarget } = sub;
     ctx.save();
     ctx.translate(x, y);
+    ctx.save();
+    ctx.rotate(sub.tilt || 0);
     for (const side of [-1, 1]) {
       const driveAngle = Math.hypot(sub.vx, sub.vy) > 6 ? Math.atan2(sub.vy, sub.vx) : 0;
       ctx.save();
@@ -696,6 +906,22 @@ export class AbyssRenderer {
     }
     shape(ctx, '#473c28', [-15, -16], [-11, -26], [7, -27], [15, -19], [16, 19], [10, 25], [-13, 25], [-17, 15]);
     line(ctx, '#a77b40', 1.5, [-12, -24], [8, -25], [14, -20]);
+    for (const side of [-1, 1]) {
+      const nozzle = side * 10;
+      line(ctx, '#a08458', 2.4, [nozzle - 2, 24], [nozzle + 2, 24]);
+      if (sub.ballastBoostTimer > 0) {
+        const power = Math.min(1, sub.ballastBoostTimer * 3);
+        for (let i = 0; i < 22; i++) {
+          const p = fract(t * 3.5 + i / 22);
+          const bx = nozzle + side * 12 * p + (grain(i, side) - 0.5) * p * 16;
+          const by = 24 + p * power * 51;
+          ctx.globalAlpha = (1 - p) * power;
+          line(ctx, '#d8fff7', 1.6, [bx, by], [bx + side * p, by + 5]);
+          circle(ctx, bx, by + 3, 0.8 + p * 2.4, '#b7e9e844', '#c5f4ff', 0.6);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
     const hull = ctx.createRadialGradient(-8, -10, 2, 1, 4, 25);
     hull.addColorStop(0, '#e5bd68');
     hull.addColorStop(0.41, '#a27b3e');
@@ -707,6 +933,13 @@ export class AbyssRenderer {
     for (let i = 0; i < 14; i++) {
       const angle = i * TAU / 14;
       bolt(ctx, Math.cos(angle) * 18.4, Math.sin(angle) * 18.4, 1.1);
+      if (sub.empCooldown > 7.4 && grain(i, Math.floor(t * 21)) > 0.61) {
+        arcWire(ctx, Math.cos(angle) * 18.4, Math.sin(angle) * 18.4,
+          Math.cos(angle + TAU / 14) * 18.4, Math.sin(angle + TAU / 14) * 18.4, i + Math.floor(t * 30), 3);
+        ctx.strokeStyle = '#c8edff';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+      }
     }
     circle(ctx, -1.8, -1.7, 11.3, '#242422', '#d8a758', 1.2);
     const port = ctx.createRadialGradient(-4.5, -4, 0.5, -2, -0.5, 9.1);
@@ -718,6 +951,7 @@ export class AbyssRenderer {
     line(ctx, '#ffedc288', 1, [-7, -4], [-6, -7], [-1, -8]);
     line(ctx, '#60382199', 0.8, [-1.5, -10], [-1.5, 6]);
     line(ctx, '#60382199', 0.8, [-10, -0.5], [7, -0.5]);
+    ctx.restore(); // The independent turret tracks the world-space bearing.
     ctx.save();
     ctx.rotate(a);
     shape(ctx, '#90815c', [13, -8], [20, -10], [28, -7], [31, -3], [31, 3], [27, 6], [19, 7], [15, 5]);
@@ -731,7 +965,9 @@ export class AbyssRenderer {
     ctx.restore();
     if (sub.cutterActive && sub.cutterSparks && cutterTarget) {
       const sx = Math.cos(a) * 35 - Math.sin(a) * 7, sy = Math.sin(a) * 35 + Math.cos(a) * 7;
-      const tx = cutterTarget.x - x, ty = cutterTarget.y - y;
+      const seam = cutVault ? TAU * cutVault.cutProgress - Math.PI / 2 : 0;
+      const tx = cutterTarget.x - x + (cutVault ? 18 * Math.cos(seam) : 0);
+      const ty = cutterTarget.y - y + (cutVault ? 18 * Math.sin(seam) : 0);
       arcWire(ctx, sx, sy, tx, ty, Math.floor(t * 49), 6);
       ctx.strokeStyle = '#ff6d2868';
       ctx.lineWidth = 7;
@@ -743,13 +979,23 @@ export class AbyssRenderer {
       ctx.lineWidth = 0.8;
       ctx.stroke();
       glow(ctx, tx, ty, 20, '#ffcc7dc2', '#ff721f49', '#ff671b00');
+      glow(ctx, sx, sy, 9, '#fff5d7ee', '#ffbd7159');
+      circle(ctx, tx, ty, 2.6, '#fffbe9');
     }
+    ctx.rotate(sub.tilt || 0);
     for (const b of sub.breaches) {
       ctx.save();
       ctx.translate(b.x, b.y);
       ctx.rotate(b.angle);
       line(ctx, '#291b1b', 3.5, [-1, -5], [-3, -1], [1, 0], [-2, 4]);
       circle(ctx, 0, 0, 1.35, '#ffa464');
+      if (sub.pumpActive && b === sub.breaches[0]) {
+        glow(ctx, 0, 0, 9, '#fff2cddd', '#ffa34d3c');
+        for (let i = 0; i < 5; i++) {
+          const p = fract(t * 3.6 + i / 5);
+          line(ctx, '#ffdc9c', 1, [p * 8, p * (i - 2) * 3], [p * 11, p * (i - 2) * 4]);
+        }
+      }
       for (let i = 0; i < 6; i++) {
         const p = fract(t * 5 + i / 6);
         ctx.globalAlpha = (1 - p) * (1 - b.weld);
@@ -760,16 +1006,23 @@ export class AbyssRenderer {
     ctx.restore();
   }
 
-  particles(ctx, particles) {
+  particles(ctx, particles, light = null) {
     for (const p of particles) {
       if (!this.visible(p, 9)) continue;
       const a = p.life / p.maxLife;
+      const xenon = light ? light.lightState.brightness *
+        Math.max(0, 1 - Math.hypot(p.x - light.sub.x, p.y - light.sub.y) / light.lightState.range) ** 0.65 : 0;
+      if (light && !xenon) continue;
       if (p.kind === 'marineSnow') {
-        ctx.globalAlpha = a * 0.64;
-        circle(ctx, p.x, p.y, 0.65 + grain(p.x - p.vx * p.life, p.maxLife) * 0.57, '#c0e0d9');
+        ctx.globalAlpha = a * (xenon || 0.48);
+        circle(ctx, p.x, p.y, 0.65 + grain(p.vx, p.maxLife) * 0.57, xenon ? '#ffe3a4' : '#91abae');
       } else if (p.kind === 'bubbles') {
-        ctx.globalAlpha = a * 0.53;
-        circle(ctx, p.x, p.y, 1.45 + (1 - a) * 2.5, '#7decff23', '#b5eaf9', 0.68);
+        ctx.globalAlpha = a * (xenon || 0.43);
+        const r = 1.45 + (1 - a) * 2.5;
+        circle(ctx, p.x, p.y, r, xenon ? '#e8bd6518' : '#7aa5b01f', xenon ? '#f7d9a0' : '#93b9c3', 0.68);
+        if (xenon) circle(ctx, p.x - 0.38 * r, p.y - 0.52 * r, 0.6, '#fff0c4');
+      } else if (xenon) {
+        continue;
       } else if (p.kind === 'sparks' || p.kind === 'waterJets') {
         ctx.globalAlpha = a;
         line(ctx, p.kind === 'sparks' ? '#ffbd72' : '#bff8fa', p.kind === 'sparks' ? 1.35 : 0.75,
@@ -801,7 +1054,7 @@ export class AbyssRenderer {
     dark.fillRect(0, 0, width + 1, height + 1);
     this.world(dark, camera);
     dark.globalCompositeOperation = 'destination-out';
-    if (lightPolygon.length > 1) {
+    if (lightState.active && lightPolygon.length > 1) {
       const falloff = dark.createRadialGradient(sub.x, sub.y, 9, sub.x, sub.y, lightState.range);
       falloff.addColorStop(0, 'rgba(0,0,0,' + (0.77 + lightState.brightness * 0.22) + ')');
       falloff.addColorStop(0.42, 'rgba(0,0,0,' + lightState.brightness * 0.92 + ')');
@@ -819,6 +1072,19 @@ export class AbyssRenderer {
     for (const n of nodes) if (!n.harvested && n.kind === 'relic' && this.visible(n, 65)) {
       lamps.push({ x: n.x, y: n.y, r: 53, inner: 0.92, outer: 0.57 + Math.sin(time * 3) * 0.13, color: '255,191,71' });
     }
+    for (const n of nodes) if (!n.harvested && n.kind === 'choir_heart' && this.visible(n, 110)) {
+      lamps.push({ x: n.x, y: n.y - 19, r: 105, inner: 0.98, outer: 0.61 + 0.09 * Math.sin(time * 1.7), color: '225,196,138' });
+    }
+    for (const b of snapshot.beacons ?? []) if (this.visible(b, 92)) {
+      lamps.push({ x: b.x, y: b.y - 8, r: 40 + 34 * (1 - fract(b.age / 3.2)), inner: 0.94, outer: 0.36, color: '252,197,107' });
+    }
+    for (const v of snapshot.vaults ?? []) if (!v.opened && this.visible(v, 50)) {
+      const cutting = v.cutProgress > 0;
+      lamps.push({ x: v.x + (cutting ? 0 : 13), y: v.y - (cutting ? 0 : 19), r: cutting ? 40 : 14,
+        inner: cutting ? 0.95 : 0.47 + 0.32 * Math.sin(time * 2.1 + v.x), outer: 0.24, color: '245,157,82' });
+    }
+    for (const item of snapshot.reelingLoot ?? []) lamps.push({ x: item.x, y: item.y, r: 35, inner: 0.93, outer: 0.5, color: '236,206,147' });
+    if (sub.cutterActive && sub.cutterTarget) lamps.push({ ...sub.cutterTarget, r: 54, inner: 1, outer: 0.71, color: '255,162,85' });
     for (const d of decoys) if (this.visible(d, 115)) lamps.push({ x: d.x, y: d.y, r: 101, inner: 0.99, outer: 0.62, color: '255,137,44' });
     for (const c of creatures) {
       if (c.type === 'JELLY' && this.visible(c, 70)) lamps.push({ x: c.x, y: c.y, r: 43, inner: 0.78, outer: 0.47, color: '85,209,245' });
@@ -829,17 +1095,104 @@ export class AbyssRenderer {
     ctx.drawImage(mask, 0, 0, width, height);
     this.world(ctx, camera);
     ctx.globalCompositeOperation = 'lighter';
-    if (lightPolygon.length > 1) {
+    if (lightState.active && lightPolygon.length > 1) {
+      ctx.save();
       this.beamPath(ctx, snapshot);
+      ctx.clip();
       const beam = ctx.createRadialGradient(sub.x, sub.y, 8, sub.x, sub.y, lightState.range);
       beam.addColorStop(0, 'rgba(255,223,141,' + lightState.brightness * 0.28 + ')');
       beam.addColorStop(0.39, 'rgba(219,204,148,' + lightState.brightness * 0.12 + ')');
       beam.addColorStop(1, 'rgba(255,205,108,0)');
       ctx.fillStyle = beam;
       ctx.fill();
+      const { aimAngle, halfAngle, range } = lightState;
+      for (let i = 0; i < 8; i++) {
+        const a = aimAngle + halfAngle * ((i + 0.5) / 4 - 1 + Math.sin(time * 0.53 + i) * 0.042);
+        const spread = 0.012 + 0.015 * grain(i, 3);
+        ctx.globalAlpha = 0.2 + 0.11 * Math.sin(time * 0.8 + i);
+        shape(ctx, beam, [sub.x, sub.y], [sub.x + range * Math.cos(a - spread), sub.y + range * Math.sin(a - spread)],
+          [sub.x + range * Math.cos(a + spread), sub.y + range * Math.sin(a + spread)]);
+      }
+      this.specular(ctx, sub, lightState, time);
+      this.particles(ctx, snapshot.particles, snapshot);
+      for (const c of snapshot.currents ?? []) {
+        if (Math.hypot(c.x - sub.x, c.y - sub.y) < range + Math.hypot(c.width, c.height) / 2) this.current(ctx, c, sub, time, lightState);
+      }
+      ctx.restore();
     }
     for (const l of lamps) glow(ctx, l.x, l.y, l.r * 0.78, 'rgba(' + l.color + ',0.15)', 'rgba(' + l.color + ',0.04)', 'rgba(' + l.color + ',0)');
     ctx.globalCompositeOperation = 'source-over';
+  }
+
+  specular(ctx, sub, light, t) {
+    const dx = Math.cos(light.aimAngle), dy = Math.sin(light.aimAngle);
+    const cos = Math.cos(light.halfAngle), sin = Math.sin(light.halfAngle);
+    for (const { x1, y1, x2, y2, nx, ny } of this.rockCache.edges) {
+      if (y1 === 0 && y2 === 0) continue;
+      const x = (x1 + x2) / 2 - sub.x, y = (y1 + y2) / 2 - sub.y;
+      const d = Math.hypot(x, y), half = Math.hypot(x2 - x1, y2 - y1) / 2;
+      // Broad phase includes partly lit edges. The ray fan clips the stroke to its visible portion.
+      if (d - half >= light.range || Math.abs(dx * y - dy * x) * cos - (dx * x + dy * y) * sin > half) continue;
+      const incidence = -(nx * x + ny * y) / Math.max(1, d);
+      if (incidence <= 0) continue;
+      const shimmer = 0.74 + 0.22 * Math.sin(t * 1.6 + x1 * 0.06 + y1 * 0.03);
+      ctx.globalAlpha = clamp(1 - (d - half) / light.range, 0, 1) * incidence * light.brightness * shimmer;
+      line(ctx, '#f5d69e', 1.8, [x1, y1], [x2, y2]);
+      // A travelling caustic gathers on the water-facing edge of each wet facet.
+      const focus = 0.5 + 0.32 * Math.sin(t * 0.92 + x1 * 0.021 + y1 * 0.019);
+      line(ctx, '#fff6cf', 0.85, [mix(x1, x2, focus - 0.12) + nx * 0.5, mix(y1, y2, focus - 0.12) + ny * 0.5],
+        [mix(x1, x2, focus + 0.12) + nx * 0.5, mix(y1, y2, focus + 0.12) + ny * 0.5]);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  discharges(ctx, { creatures, beacons = [], empWaves = [], leviathanWaves = [], time }) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const tick = Math.floor(time * 28);
+    for (const b of beacons) if (this.visible(b, 92)) {
+      const p = fract(b.age / 3.2);
+      ctx.globalAlpha = (1 - p) ** 2;
+      circle(ctx, b.x, b.y - 9 + 2.3 * Math.sin(b.age * 1.9), 5 + p * 82, null, '#efc07582', 0.9);
+    }
+    for (const w of empWaves) {
+      const r = w.radius;
+      if (!r || !this.visible(w, r + 10)) continue;
+      ctx.globalAlpha = 1 - clamp(w.age / w.maxAge, 0, 1);
+      const halo = ctx.createRadialGradient(w.x, w.y, r * 0.79, w.x, w.y, r + 5);
+      halo.addColorStop(0, '#887be300');
+      halo.addColorStop(0.75, '#817bdc3f');
+      halo.addColorStop(1, '#adeefa00');
+      circle(ctx, w.x, w.y, r + 5, halo);
+      circle(ctx, w.x, w.y, r * 0.91, null, '#a696eea6', 1.35);
+      for (let j = 0; j < 36; j++) {
+        const a = TAU * j / 36, b = TAU * (j + 1) / 36;
+        arcWire(ctx, w.x + r * Math.cos(a), w.y + r * Math.sin(a), w.x + r * Math.cos(b), w.y + r * Math.sin(b),
+          tick + j, Math.min(r * 0.08, 5));
+        ctx.strokeStyle = '#a8efff';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+    for (const c of creatures) if (c.stunTimer > 0 && this.visible(c, 70)) {
+      ctx.globalAlpha = Math.min(1, c.stunTimer * 3);
+      for (let j = 0; j < 3; j++) {
+        const a = grain(tick + j, c.phase) * TAU;
+        const x = c.x + c.radius * Math.cos(a), y = c.y + c.radius * Math.sin(a);
+        arcWire(ctx, x, y, c.x + c.radius * Math.cos(a + 1.7), c.y + c.radius * Math.sin(a + 1.7), tick + j, 7);
+        ctx.strokeStyle = '#80c6ff';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        circle(ctx, x, y, 1.4, '#daefff');
+      }
+    }
+    for (const w of leviathanWaves) if (this.visible(w, w.radius + 12)) {
+      ctx.globalAlpha = w.alpha;
+      circle(ctx, w.x, w.y, w.radius, null, '#8e3a622e', 9);
+      circle(ctx, w.x, w.y, w.radius, null, '#d86a8099', 1.4);
+      circle(ctx, w.x, w.y, Math.max(0, w.radius - 7), null, '#9c76b86e', 0.85);
+    }
+    ctx.restore();
   }
 
   sonar(ctx, snapshot) {
@@ -854,7 +1207,7 @@ export class AbyssRenderer {
     const bands = Array.from({ length: 9 }, () => new Path2D());
     const b = this.bounds;
     for (const s of echoes.echoSegments) {
-      if (s.x2 < b.left || s.x1 > b.right || s.y2 < b.top || s.y1 > b.bottom) continue;
+      if (Math.max(s.x1, s.x2) < b.left || Math.min(s.x1, s.x2) > b.right || s.y2 < b.top || s.y1 > b.bottom) continue;
       const path = bands[Math.round(clamp(s.alpha, 0, 1) * 8)];
       path.moveTo(s.x1, s.y1);
       path.lineTo(s.x2, s.y2);
@@ -871,7 +1224,7 @@ export class AbyssRenderer {
     for (const e of echoes.echoBlips) {
       if (!this.visible(e, 30)) continue;
       const mimic = e.kind === 'MIMIC' && creatures.some(c => c.id === e.id && c.mimicDetected);
-      const color = mimic ? '#ff9cce' : e.isHostile ? '#ff384c' : e.kind === 'relic' ? '#ffe28d' : '#3cf2d8';
+      const color = mimic ? '#ff9cce' : e.isHostile ? '#ff384c' : echoColors[e.kind] ?? '#3cf2d8';
       const r = 8 + Math.sin(time * 5 + e.x) * 1.8;
       ctx.save();
       ctx.translate(e.x, e.y);
@@ -884,6 +1237,21 @@ export class AbyssRenderer {
       } else if (e.isHostile) {
         for (const x of [-r, r]) line(ctx, color, 1.6, [x * 0.53, -r * 0.75], [x, -r * 0.75], [x, r * 0.75], [x * 0.53, r * 0.75]);
         circle(ctx, 0, 0, 1.45, color);
+      } else if (e.kind === 'vault') {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(-r, -r, 2 * r, 2 * r);
+        for (const x of [-1, 1]) for (const y of [-1, 1]) circle(ctx, x * r * 0.7, y * r * 0.7, 0.9, color);
+        circle(ctx, 0, 0, 3, null, color);
+      } else if (e.kind === 'choir_heart') {
+        for (let i = 0; i < 8; i++) {
+          const a = i * TAU / 8, length = r * (i % 2 ? 0.72 : 1.4);
+          line(ctx, color, 1.4, [0, 0], [length * Math.cos(a), length * Math.sin(a)]);
+        }
+        circle(ctx, 0, 0, r * 0.52, null, color);
+      } else if (e.kind === 'beacon') {
+        line(ctx, color, 1.2, [0, -r], [r, 0], [0, r], [-r, 0], [0, -r]);
+        circle(ctx, 0, 0, 2, color);
       } else if (e.kind === 'relic') {
         circle(ctx, 0, 0, r, null, color, 1.2);
         circle(ctx, 0, 0, r * 0.57, null, color, 1);
@@ -900,6 +1268,11 @@ export class AbyssRenderer {
 
   glass(ctx, { sub, stats, bearings, time }, canDock) {
     const { width: w, height: h } = this, x = w / 2, y = h / 2;
+    const rx = x * 0.981, ry = y * 0.953;
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
+    ctx.clip();
     const vignette = ctx.createRadialGradient(x, y, h * 0.21, x, y, Math.hypot(x, y) * 1.05);
     vignette.addColorStop(0, '#03141a00');
     vignette.addColorStop(0.65, '#01070d21');
@@ -910,11 +1283,41 @@ export class AbyssRenderer {
       ctx.fillStyle = '#0b724234';
       ctx.fillRect(0, 0, w, h);
     }
-    const rim = new Path2D();
-    rim.ellipse(x, y, x * 0.958, y * 0.918, 0, 0, TAU);
-    ctx.strokeStyle = '#add9d829';
-    ctx.lineWidth = 1.1;
-    ctx.stroke(rim);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(rx, ry);
+    const edgeTint = (color, amount, inner) => {
+      const haze = ctx.createRadialGradient(0, 0, inner, 0, 0, 1);
+      haze.addColorStop(0, 'rgba(' + color + ',0)');
+      haze.addColorStop(0.74, 'rgba(' + color + ',' + amount * 0.28 + ')');
+      haze.addColorStop(1, 'rgba(' + color + ',' + amount + ')');
+      ctx.fillStyle = haze;
+      ctx.fillRect(-1, -1, 2, 2);
+    };
+    if (sub.depthMeters > 550) {
+      const cold = clamp((sub.depthMeters - 550) / 850, 0, 1);
+      edgeTint('159,190,193', cold * 0.42, 0.69);
+      for (let i = 0; i < 65; i++) {
+        const a = grain(i, 31) * TAU, d = 0.92 + grain(i, 32) * 0.08;
+        ellipse(ctx, d * Math.cos(a), d * Math.sin(a), 0.0018, 0.004 + grain(i, 33) * 0.006,
+          'rgba(198,221,219,' + cold * 0.25 + ')');
+      }
+    }
+    if (sub.inVent || sub.heat > 82) edgeTint('214,125,48', 0.21 + 0.045 * Math.sin(time * 2.8), 0.66);
+    if (sub.cabinPower < 0.95) {
+      const sag = (1 - sub.cabinPower) * (0.72 + 0.2 * Math.sin(time * 19) + 0.08 * Math.sin(time * 37));
+      edgeTint('0,2,5', sag * 0.9, 0.12);
+      glow(ctx, -0.73, -0.65, 0.58, 'rgba(184,49,29,' + sag * 0.28 + ')', 'rgba(145,39,25,' + sag * 0.12 + ')');
+    }
+    ctx.restore();
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx * 0.975, ry * 0.962, 0, 3.48, 4.39);
+    ctx.strokeStyle = '#d9e8d929';
+    ctx.lineWidth = 1.65;
+    ctx.stroke();
+    const nearest = {};
+    for (const b of bearings) if ((b.kind === 'beacon' || b.kind === 'choir') &&
+      (!nearest[b.kind] || b.distance < nearest[b.kind].distance)) nearest[b.kind] = b;
     for (const b of bearings) {
       const hostile = b.kind === 'predator' || b.kind === 'leviathan_ping';
       const phase = hostile ? 0.38 + Math.abs(Math.sin(time * 7)) * 0.62 : 1;
@@ -929,6 +1332,13 @@ export class AbyssRenderer {
       ctx.globalAlpha = (0.14 + b.strength * 0.78) * phase;
       ctx.lineWidth = 2.1;
       ctx.stroke();
+      if (b === nearest[b.kind]) {
+        ctx.save();
+        ctx.translate(x + x * 0.953 * Math.cos(angle), y + y * 0.91 * Math.sin(angle));
+        ctx.rotate(b.angle);
+        line(ctx, hydrophones[b.kind], 1.2, [-5, -2.5], [0, 0], [-5, 2.5]);
+        ctx.restore();
+      }
     }
     ctx.globalAlpha = 1;
     if (sub.bilgeWater > 2) {
@@ -937,16 +1347,23 @@ export class AbyssRenderer {
       flood.addColorStop(0, '#30c9c24c');
       flood.addColorStop(1, '#092b377f');
       ctx.beginPath();
-      ctx.moveTo(0, h);
-      for (let i = 0; i <= w + 8; i += 8) ctx.lineTo(i, level + Math.sin(i / 48 + time * 2) * 5 + Math.cos(i / 103 - time) * 3);
-      ctx.lineTo(w, h);
-      ctx.strokeStyle = '#9af9ec77';
+      const slosh = sub.bilgeSlosh || 0;
+      const slope = slosh * Math.min(h * 0.18, (h - level) * 0.95);
+      for (let i = 0; i <= w + 8; i += 8) {
+        const surface = level + slope * (i / x - 1) + Math.sin(i / 48 + time * 2) * (1.6 + 3 * Math.abs(slosh))
+          + Math.cos(i / 103 - time) * 1.8;
+        if (i === 0) ctx.moveTo(i, surface); else ctx.lineTo(i, surface);
+      }
+      ctx.strokeStyle = '#e2fbf4b0';
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      ctx.lineTo(w + 8, h);
+      ctx.lineTo(0, h);
       ctx.fillStyle = flood;
       ctx.fill();
     }
     if (sub.crushRatio > 0.92 || sub.hull / stats.maxHull < 0.35) this.cracks(ctx, sub, stats);
+    if (this.diveTransition > 0) this.submersion(ctx);
     if (this.glitchUntil > time) {
       const strength = (this.glitchUntil - time) / 0.44;
       ctx.globalAlpha = strength * (0.11 + 0.09 * Math.sin(time * 157));
@@ -972,17 +1389,84 @@ export class AbyssRenderer {
       const dy = h - 49;
       line(ctx, '#d4b77b94', 0.9, [x - 8, dy - 4], [x, dy + 2], [x + 8, dy - 4]);
     }
+    ctx.restore();
+    // Cast iron outside the sight glass, with a brass retaining lip and recessed fasteners.
+    const metal = ctx.createLinearGradient(0, 0, w * 0.35, h);
+    metal.addColorStop(0, '#4e4c3f');
+    metal.addColorStop(0.32, '#222a2a');
+    metal.addColorStop(0.68, '#11191b');
+    metal.addColorStop(1, '#37352f');
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
+    ctx.fillStyle = metal;
+    ctx.fill('evenodd');
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
+    ctx.strokeStyle = '#161b1b';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = '#8b7955';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx + 3.8, ry + 3.8, 0, 0, TAU);
+    ctx.strokeStyle = '#090e10a1';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    for (let i = 0; i < 16; i++) {
+      const a = (i + 0.5) * TAU / 16;
+      bolt(ctx, x + (rx + 7) * Math.cos(a), y + (ry + 7) * Math.sin(a), 2.4);
+    }
+  }
+
+  submersion(ctx) {
+    const p = this.diveTransition, w = this.width, h = this.height;
+    const front = h * (1.45 * p - 0.08);
+    ctx.save();
+    ctx.globalAlpha = clamp((1 - p) * 3.8, 0.025, 1);
+    const wash = ctx.createLinearGradient(0, front - h, 0, front + 15);
+    wash.addColorStop(0, '#237d8140');
+    wash.addColorStop(0.8, '#178e9690');
+    wash.addColorStop(1, '#b9e7dcb3');
+    ctx.beginPath();
+    ctx.moveTo(-2, -2);
+    ctx.lineTo(w + 2, -2);
+    for (let i = 32; i >= 0; i--) {
+      const u = i / 32;
+      ctx.lineTo(w * u, front + (0.5 - u) ** 2 * h * 0.24 + 7 * Math.sin(15 * u + p * 11) + 3 * Math.cos(32 * u - p * 9));
+    }
+    ctx.closePath();
+    ctx.clip();
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 40; i++) {
+      const u = grain(i, 47);
+      const y = front - fract(grain(i, 38) + p * 0.8) * h;
+      const x = w * u + 4 * Math.sin(p * 9 + i);
+      ellipse(ctx, x, y, 0.9 + grain(i, 12) * 2.1, 2 + grain(i, 7) * 3.8, '#b0e0dc78');
+      circle(ctx, x - 0.5, y - 1.2, 0.7, '#edf9edc7');
+    }
+    ctx.restore();
   }
 
   cracks(ctx, sub, stats) {
     const { width: w, height: h } = this;
     ctx.globalAlpha = clamp(0.26 + (sub.crushRatio - 0.92) * 0.62 + (0.35 - sub.hull / stats.maxHull) * 0.61, 0.26, 0.76);
-    for (const [x, y, side] of [[15, h * 0.66, 1], [w - 12, h * 0.23, -1], [w - 28, h - 11, -1]]) {
+    const spread = clamp(0.33 + Math.max(sub.crushRatio - 0.92, 0.35 - sub.hull / stats.maxHull) * 2.1, 0.33, 1.65);
+    for (const angle of [2.83, 5.82, 0.95]) {
+      const x = w * (0.5 + 0.49 * Math.cos(angle)), y = h * (0.5 + 0.475 * Math.sin(angle));
+      const side = Math.cos(angle) < 0 ? 1 : -1;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(spread, spread);
+      ctx.translate(-x, -y);
       line(ctx, '#04222a', 3, [x, y], [x + side * 24, y - 12], [x + side * 43, y - 2], [x + side * 69, y - 13], [x + side * 91, y - 8]);
       line(ctx, '#c1f0f0', 0.85, [x, y], [x + side * 24, y - 12], [x + side * 43, y - 2], [x + side * 69, y - 13], [x + side * 91, y - 8]);
       line(ctx, '#b1d2d7', 0.82, [x + side * 24, y - 12], [x + side * 28, y - 32], [x + side * 58, y - 47]);
       line(ctx, '#a5d0d7', 0.75, [x + side * 43, y - 2], [x + side * 51, y + 23], [x + side * 68, y + 36]);
       line(ctx, '#8dbfc9', 0.7, [x + side * 10, y - 5], [x + side * 18, y + 21], [x + side * 51, y + 23], [x + side * 74, y + 10], [x + side * 69, y - 13]);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }

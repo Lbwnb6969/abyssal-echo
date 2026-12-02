@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, getUpgradeStats } from '../public/js/engine/constants.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, getUpgradeStats } from '../public/js/engine/constants.js';
 import { createAppServer } from '../server/server.js';
 import { createStorage } from '../server/storage.js';
 
 const index = '<!doctype html><title>ABYSSAL ECHO</title>';
 const relicId = RELIC_DEFS[0].id;
+const rewards = Object.fromEntries(BOUNTY_DEFS.map(({ id, reward }) => [id, reward]));
 let directory, dataFile, server, store, baseUrl;
 
 before(async () => {
@@ -59,7 +61,7 @@ function finishDive(overrides = {}, status) {
   return post('/api/dives/complete', {
     outcome: 'EXTRACTED', mode: 'standard', seed: 'api-dive', maxDepth: 304.5,
     durationSec: 128.25, creditsEarned: 0, cargoCount: 0, relicsFound: [], causeOfLoss: null,
-    hullRemaining: 100, decoysUsed: 0, telemetrySamples: [], ...overrides,
+    hullRemaining: 100, decoysUsed: 0, alertsTriggered: 1, telemetrySamples: [], ...overrides,
   }, status);
 }
 
@@ -111,14 +113,22 @@ test('validates requests and limits both declared and streamed bodies', async ()
   await finishDive({ seed: {} }, 400);
   await post('/api/drydock/service', { action: 'invalid' }, 400);
   await post('/api/upgrades/buy', { systemId: 'constructor' }, 400);
-  const oversized = 'a'.repeat(512 * 1024 + 1);
+  const limit = 512 * 1024;
+  const exactBody = JSON.stringify({ padding: 'a'.repeat(limit - Buffer.byteLength('{"padding":""}')) });
+  await getJson('/api/profile/reset', 200, { method: 'POST', body: exactBody });
+  const oversized = 'a'.repeat(limit + 1);
   assert.match((await post('/api/profile/reset', { oversized }, 400)).error, /512 KB/);
   const chunks = async function* () {
     yield '{"padding":"';
     yield oversized;
+    // Keep the upload in progress after the server crosses the limit.
+    await delay(20);
+    yield 'a'.repeat(64 * 1024);
     yield '"}';
   };
-  const streamed = await getJson('/api/profile/reset', 400, { method: 'POST', body: chunks(), duplex: 'half' });
+  const streamed = await getJson('/api/profile/reset', 400, {
+    method: 'POST', headers: { Connection: 'close' }, body: chunks(), duplex: 'half',
+  });
   assert.match(streamed.error, /512 KB/);
 });
 
@@ -130,6 +140,7 @@ test('extraction funds upgrades, unlocks valid relics and persists across a fres
   assert.deepEqual(initial.upgrades, DEFAULT_UPGRADES);
   assert.deepEqual(initial.stats, getUpgradeStats(DEFAULT_UPGRADES));
   assert.equal(initial.crushDepth, initial.stats.crushDepth);
+  assert.equal(initial.ballastCharges, initial.stats.ballastCharges);
   const rejected = await post('/api/upgrades/buy', { systemId: 'hull' }, 400);
   assert.match(rejected.error, /insufficient credits/i);
 
@@ -137,7 +148,8 @@ test('extraction funds upgrades, unlocks valid relics and persists across a fres
   telemetrySamples.push(null, { t: 'bad', depth: 25 });
   const { profile, diveRecord } = await finishDive({ creditsEarned: 600, hullRemaining: 50, decoysUsed: 3,
     relicsFound: [relicId, 'invalid_relic', relicId], telemetrySamples });
-  assert.equal(profile.credits, 680);
+  const extractionBalance = initial.credits + 600 + rewards.first_haul + rewards.relic_hunter;
+  assert.equal(profile.credits, extractionBalance);
   assert.deepEqual(profile.discoveredRelics, [relicId]);
   assert.deepEqual(diveRecord.relicsFound, [relicId]);
   assert.equal(diveRecord.telemetrySamples.length, 180);
@@ -149,7 +161,7 @@ test('extraction funds upgrades, unlocks valid relics and persists across a fres
   const { profile: upgraded, purchased } = await post('/api/upgrades/buy', { systemId: 'hull' });
   const hullCost = UPGRADE_DEFS.hull.costs[1];
   assert.deepEqual(purchased, { systemId: 'hull', tier: 2, cost: hullCost });
-  assert.equal(upgraded.credits, 680 - hullCost);
+  assert.equal(upgraded.credits, extractionBalance - hullCost);
   assert.equal(upgraded.hull, upgraded.maxHull / 2);
   assert.equal(upgraded.repairCost, Math.ceil((upgraded.maxHull - upgraded.hull) * 0.45));
 
@@ -189,7 +201,7 @@ test('drydock repair, restock and full service charge for the work performed', a
 test('drydock performs partial service and gives free emergency supplies after damage', async () => {
   await post('/api/profile/reset');
   const hullCost = UPGRADE_DEFS.hull.costs[1];
-  await finishDive({ creditsEarned: hullCost - 80 + 29, hullRemaining: 60, decoysUsed: 3 });
+  await finishDive({ creditsEarned: hullCost - 80 + 29 - rewards.first_haul, hullRemaining: 60, decoysUsed: 3 });
   const { profile: upgraded } = await post('/api/upgrades/buy', { systemId: 'hull' });
   const { profile: stocked } = await post('/api/drydock/service', { action: 'restock' });
   assert.equal(stocked.decoys, 1);
@@ -274,14 +286,116 @@ test('daily data is deterministic and concurrent writes retain ranked and recent
   assert.equal(finalDive.profile.credits, 80 + 462);
 });
 
+test('each mechanical bounty pays once, including across concurrent extractions', async () => {
+  const { profile: initial } = await post('/api/profile/reset');
+  const nearMiss = await finishDive({
+    creditsEarned: 99, maxDepth: 419, alertsTriggered: 1.9, vaultsBreached: 0.9, relicsFound: ['unknown'],
+  });
+  assert.deepEqual(nearMiss.newlyCompletedBounties, []);
+  assert.equal(nearMiss.bountyCredits, 0);
+  assert.equal(nearMiss.diveRecord.alertsTriggered, 1);
+  assert.equal(nearMiss.diveRecord.vaultsBreached, 0);
+
+  const goals = [
+    ['first_haul', { creditsEarned: 100 }],
+    ['thermal_diver', { maxDepth: 420 }],
+    ['vault_breacher', { vaultsBreached: 1 }],
+    ['ghost_pilot', { maxDepth: 300, alertsTriggered: 0 }],
+    ['relic_hunter', { relicsFound: [relicId] }],
+    ['abyssal_choir', { choirHeartExtracted: true }],
+  ];
+  const completed = [];
+  let balance = initial.credits + 99;
+  for (const [id, summary] of goals) {
+    const results = await Promise.all([finishDive(summary), finishDive(summary)]);
+    const sorted = results.sort((a, b) => a.profile.totalDives - b.profile.totalDives);
+    for (const [index, result] of sorted.entries()) {
+      const newlyEarned = index === 0 ? [id] : [];
+      const bonus = index === 0 ? rewards[id] : 0;
+      completed.push(...newlyEarned);
+      balance += (summary.creditsEarned ?? 0) + bonus;
+      assert.deepEqual(result.newlyCompletedBounties, newlyEarned);
+      assert.deepEqual(result.diveRecord.newlyCompletedBounties, newlyEarned);
+      assert.equal(result.bountyCredits, bonus);
+      assert.equal(result.diveRecord.bountyCredits, bonus);
+      assert.equal(result.profile.credits, balance);
+      assert.deepEqual(result.profile.completedBounties, completed);
+      assert.equal(result.profile.abyssalMaster, completed.includes('abyssal_choir'));
+    }
+  }
+  const reloaded = createStorage({ dataFile });
+  const profile = await reloaded.getProfile();
+  assert.deepEqual(profile.completedBounties, completed);
+  assert.equal(profile.abyssalMaster, true);
+  const { dives } = await reloaded.getDiveHistory();
+  for (const id of completed) {
+    const wins = dives.filter(dive => dive.newlyCompletedBounties.includes(id));
+    assert.equal(wins.length, 1);
+    assert.equal(wins[0].bountyCredits, rewards[id]);
+  }
+});
+
+test('destruction and abort forfeit even a dive that meets every bounty condition', async () => {
+  const { profile: initial } = await post('/api/profile/reset');
+  for (const causeOfLoss of ['HULL_BREACHED', 'DIVE_ABORTED']) {
+    const result = await finishDive({
+      outcome: 'DESTROYED', causeOfLoss, creditsEarned: 100, maxDepth: 420, alertsTriggered: 0,
+      vaultsBreached: 1, relicsFound: [relicId], choirHeartExtracted: true,
+    });
+    assert.equal(result.diveRecord.choirHeartExtracted, false);
+    assert.deepEqual(result.newlyCompletedBounties, []);
+    assert.deepEqual(result.diveRecord.newlyCompletedBounties, []);
+    assert.equal(result.bountyCredits, 0);
+    assert.equal(result.diveRecord.bountyCredits, 0);
+    assert.deepEqual(result.profile.completedBounties, []);
+    assert.equal(result.profile.abyssalMaster, false);
+    assert.equal(result.profile.credits, initial.credits);
+  }
+});
+
+test('legacy profiles gain bounty defaults on load and persist awards on the next dive', async () => {
+  const legacyFile = join(directory, 'legacy-store.json');
+  const legacyProfile = {
+    credits: 217, upgrades: { ...DEFAULT_UPGRADES, bay: 3 }, hull: 76, decoys: 2,
+    discoveredRelics: [relicId], totalDives: 1, totalExtracted: 1, deepestMeters: 300, bestHaul: 150,
+  };
+  const oldDive = { id: 'legacy-dive', outcome: 'EXTRACTED', creditsEarned: 150, maxDepth: 300 };
+  await writeFile(legacyFile, JSON.stringify({ profile: legacyProfile, dives: [oldDive], dailyLeaderboards: {} }));
+  const legacy = createStorage({ dataFile: legacyFile });
+  const migrated = await legacy.getProfile();
+  assert.deepEqual(migrated.completedBounties, []);
+  assert.equal(migrated.abyssalMaster, false);
+  assert.equal(migrated.ballastCharges, 2);
+  assert.equal(migrated.credits, legacyProfile.credits);
+
+  const result = await legacy.completeDive({
+    outcome: 'EXTRACTED', vaultsBreached: 70, alertsTriggered: 12000, choirHeartExtracted: true,
+  });
+  assert.equal(result.diveRecord.vaultsBreached, 64);
+  assert.equal(result.diveRecord.alertsTriggered, 10000);
+  assert.equal(result.diveRecord.choirHeartExtracted, true);
+  assert.deepEqual(result.newlyCompletedBounties, ['vault_breacher', 'abyssal_choir']);
+  assert.equal(result.bountyCredits, rewards.vault_breacher + rewards.abyssal_choir);
+  const saved = JSON.parse(await readFile(legacyFile, 'utf8'));
+  assert.deepEqual(saved.profile, {
+    ...legacyProfile, totalDives: 2, totalExtracted: 2, decoys: migrated.maxDecoys,
+    credits: legacyProfile.credits + result.bountyCredits,
+    completedBounties: result.newlyCompletedBounties, abyssalMaster: true,
+  });
+  assert.deepEqual(saved.dives, [result.diveRecord, oldDive]);
+});
+
 test('reset restores a fresh campaign and clears dive history and daily entries', async () => {
   const { seed } = await getJson('/api/daily');
-  await finishDive({ mode: 'daily', seed, creditsEarned: 350, relicsFound: [relicId] });
+  const earned = await finishDive({ mode: 'daily', seed, creditsEarned: 350, relicsFound: [relicId], choirHeartExtracted: true });
+  assert.ok(earned.profile.completedBounties.includes('abyssal_choir'));
+  assert.equal(earned.profile.abyssalMaster, true);
   await post('/api/upgrades/buy', { systemId: 'hull' });
   const { profile } = await post('/api/profile/reset');
   const stats = getUpgradeStats(DEFAULT_UPGRADES);
   assert.deepEqual(profile, {
     credits: 80, upgrades: DEFAULT_UPGRADES, hull: 100, decoys: 3, discoveredRelics: [],
+    completedBounties: [], abyssalMaster: false, ballastCharges: stats.ballastCharges,
     totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
     stats, maxHull: 100, maxDecoys: 3, crushDepth: stats.crushDepth, repairCost: 0, restockCost: 0,
   });

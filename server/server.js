@@ -29,17 +29,21 @@ function sendJson(response, status, body) {
 }
 
 async function readJson(request) {
-  if (Number(request.headers['content-length']) > MAX_BODY_BYTES) {
-    throw new ValidationError('Request body exceeds 512 KB.');
-  }
-
+  let oversized = Number(request.headers['content-length']) > MAX_BODY_BYTES;
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+  // Drain rejected uploads before replying so closing the socket cannot race the client's writes.
+  for await (const chunk of request) {
+    if (oversized) continue;
     bytes += chunk.length;
-    if (bytes > MAX_BODY_BYTES) throw new ValidationError('Request body exceeds 512 KB.');
-    chunks.push(chunk);
+    if (bytes > MAX_BODY_BYTES) {
+      oversized = true;
+      chunks.length = 0;
+    } else {
+      chunks.push(chunk);
+    }
   }
+  if (oversized) throw new ValidationError('Request body exceeds 512 KB.');
   if (bytes === 0) return {};
 
   let body;
