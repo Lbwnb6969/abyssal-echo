@@ -1,0 +1,13 @@
+{
+  "name": "abyssal-echo-bathysphere-09",
+  "version": "1.0.0",
+  "description": "ABYSSAL ECHO: BATHYSPHERE-09 — A diegetic, systemic deep-sea immersion game built with pure gameplay world rules.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
