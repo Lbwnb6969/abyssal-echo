@@ -1,4 +1,4 @@
-import { RELIC_DEFS, UPGRADE_DEFS, clamp } from './engine/constants.js';
+import { BOUNTY_DEFS, RELIC_DEFS, UPGRADE_DEFS, clamp, getUpgradeStats } from './engine/constants.js';
 import { serviceCosts } from './api.js';
 
 const systems = {
@@ -16,9 +16,16 @@ const statLabels = {
   sonarRange: ['探测', 'px'], sonarCooldown: ['冷却', 's'], detectMimics: ['识破拟态', ''],
   cutterRange: ['切割', 'px'], cutterRate: ['速率', '×'], cutterNoise: ['声噪', 'dB'],
   maxBattery: ['电池', ''], maxPowerBudget: ['母线容量', ''], coolingRate: ['散热', '°C/s'],
-  cargoCapacity: ['货位', ''], maxDecoys: ['诱饵', ''], pumpRate: ['泵速', '/s'],
+  cargoCapacity: ['货位', ''], maxDecoys: ['诱饵', ''], pumpRate: ['泵速', '/s'], ballastCharges: ['压载急吹', '次'],
 };
-const tabs = ['refit', 'vault', 'telemetry'];
+const relicNotes = {
+  brass_astrolabe: '铜盘上最深的一道刻痕，标的是海面上从未见过的星位。',
+  pressure_chronometer: '玻璃已经向内弯曲，擒纵叉仍在黑暗里走动。',
+  leviathan_fang: '牙根有一圈旧黄铜，是谁试过给利维坦装牙箍？',
+  singularity_pearl: '翻转珍珠时，那点反光总是慢半拍才跟过来。',
+  thermal_heart: '摆在干船坞一夜以后，它仍在图纸上留下暖痕。',
+  abyssal_bell: '钟舌早已失落，打捞绞车却录下了一声钟响。',
+};
 const formatter = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
 export const outcomes = { EXTRACTED: ['打捞返航', 'EXTRACTED'], DESTROYED: ['潜钟失事', 'VESSEL LOST'],
   ABORTED: ['航次中止', 'ABORTED'] };
@@ -141,6 +148,7 @@ export class DrydockController {
     this.connection = find('#connection');
     this.credits = find('#dock-credits');
     this.depth = find('#dock-depth');
+    this.masterSeal = find('#master-seal');
     this.condition = find('#dock-condition');
     this.grid = find('#upgrade-grid');
     this.hotspots = find('#hotspots');
@@ -149,6 +157,9 @@ export class DrydockController {
     this.tabButtons = [...root.querySelectorAll('[data-tab]')];
     this.relicGrid = find('#relic-grid');
     this.relicCount = find('#relic-count');
+    this.bountyGrid = find('#bounty-grid');
+    this.bountyCount = find('#bounty-count');
+    this.renderBounties();
     this.latest = find('#latest-dive');
     this.logs = find('#dive-logs');
     this.dailySeed = find('#daily-seed');
@@ -171,12 +182,14 @@ export class DrydockController {
       if (service) this.mutate(() => api.service(service), '整备完成 · SERVICED', () => audio.playDockHiss());
     });
     find('.dock-tabs').addEventListener('keydown', event => {
-      const index = tabs.indexOf(this.activeTab);
-      const wanted = { ArrowLeft: (index + 2) % 3, ArrowRight: (index + 1) % 3, Home: 0, End: 2 }[event.key];
+      const count = this.tabButtons.length;
+      const index = this.tabButtons.findIndex(button => button.dataset.tab === this.activeTab);
+      const wanted = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key];
       if (wanted === undefined) return;
       event.preventDefault();
-      this.selectTab(tabs[wanted]);
-      this.tabButtons[wanted].focus();
+      const button = this.tabButtons[wanted];
+      this.selectTab(button.dataset.tab);
+      button.focus();
     });
   }
 
@@ -247,9 +260,12 @@ export class DrydockController {
     this.profile = profile;
     this.credits.textContent = formatter.format(profile.credits);
     this.depth.textContent = formatter.format(Math.round(profile.deepestMeters));
+    this.masterSeal.hidden = profile.abyssalMaster !== true;
+    const stats = profile.stats ?? getUpgradeStats(profile.upgrades);
     this.condition.replaceChildren(
       textCell('船体 HULL  ' + Math.ceil(profile.hull) + '/' + profile.maxHull, 'mono'),
       textCell('诱饵 DECOYS  ' + profile.decoys + '/' + profile.maxDecoys, 'mono'),
+      textCell('压载急吹 BALLAST ' + stats.ballastCharges, 'mono'),
     );
     this.grid.innerHTML = Object.values(UPGRADE_DEFS).map(def => {
       const tier = clamp(Math.trunc(profile.upgrades?.[def.id]) || 1, 1, def.maxTier);
@@ -271,6 +287,7 @@ export class DrydockController {
     this.selectSystem(this.currentSystem, false);
     this.updateControls();
     this.renderRelics(profile.discoveredRelics);
+    this.renderBounties(profile.completedBounties);
   }
 
   updateControls() {
@@ -296,7 +313,20 @@ export class DrydockController {
       const position = relic.atlasIndex % 3 * 50 + '% ' + Math.floor(relic.atlasIndex / 3) * 100 + '%';
       return '<article class="relic ' + (found ? 'discovered' : 'unknown') + '"><div class="medallion" style="background-position:' +
         position + '"></div><div class="relic-label"><strong>' + relic.zhName + '</strong><small>' +
-        (found ? relic.name : '未发现 · ' + relic.minDepth + '–' + relic.maxDepth + ' m') + '</small></div></article>';
+        (found ? relic.name : '未发现 · ' + relic.minDepth + '–' + relic.maxDepth + ' m') + '</small>' +
+        (found ? '<p class="field-note">' + relicNotes[relic.id] + '</p>' : '') + '</div></article>';
+    }).join('');
+  }
+
+  renderBounties(completed = []) {
+    const known = new Set(completed);
+    this.bountyCount.textContent = BOUNTY_DEFS.filter(({ id }) => known.has(id)).length + ' / ' + BOUNTY_DEFS.length;
+    this.bountyGrid.innerHTML = BOUNTY_DEFS.map(({ id, zhName, name, descZh, reward }) => {
+      const done = known.has(id);
+      return '<article class="bounty-card' + (done ? ' completed' : '') + '"><header><h4>' + zhName +
+        '<small>' + name + '</small></h4></header><p>' + descZh + '</p><footer><strong class="mono">+' +
+        formatter.format(reward) + ' CR</strong>' + (done ? '<span class="bounty-stamp">已完成 <small>COMPLETED</small></span>' : '') +
+        '</footer></article>';
     }).join('');
   }
 

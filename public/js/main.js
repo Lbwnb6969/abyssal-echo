@@ -1,5 +1,5 @@
 import { AbyssSimulation } from './engine/simulation.js';
-import { RELIC_DEFS } from './engine/constants.js';
+import { BOUNTY_DEFS, CHOIR_HEART_DEF, RELIC_DEFS } from './engine/constants.js';
 import { AbyssApi } from './api.js';
 import { AbyssAudioEngine } from './audio.js';
 import { AbyssRenderer } from './renderer.js';
@@ -16,6 +16,7 @@ const summaryOverlay = get('#summary-overlay');
 const titleNotice = get('#title-notice');
 const manifestNotice = get('#manifest-notice');
 const manifestChart = get('#manifest-chart');
+const manifestBounties = get('#manifest-bounties');
 const canvas = get('#ocean');
 const api = new AbyssApi();
 const audio = new AbyssAudioEngine();
@@ -26,6 +27,7 @@ const keys = new Set();
 const movement = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 const bindings = {
   Space: 'ping', KeyF: 'decoy', KeyQ: 'silent', KeyL: 'light', KeyE: 'pump', KeyR: 'dock',
+  KeyX: 'emp', KeyB: 'ballast', KeyG: 'beacon', Tab: 'chart',
   Digit1: 'balanced', Digit2: 'full', Digit3: 'stealth',
 };
 const presets = {
@@ -48,6 +50,7 @@ let paused = false;
 let busy = false;
 let manifestSave = null;
 let saveFailed = false;
+let diveTransition = 0;
 
 const piloting = () => state === 'PLAYING' && !paused && sim?.status === 'ACTIVE';
 
@@ -64,6 +67,10 @@ function setState(next) {
   get('.cockpit-header').inert = next === 'SUMMARY_OVERLAY';
   clearControls();
   audio.setActive(next === 'PLAYING');
+  if (next !== 'PLAYING') {
+    diveTransition = 0;
+    renderer.setDiveTransition(0);
+  }
 }
 
 function clearControls() {
@@ -101,7 +108,9 @@ async function launch(mode, profileOverride = null) {
     snapshot = sim.getStateSnapshot();
     aim = snapshot.sub.aimAngle;
     renderer.glitchUntil = 0;
-    cockpit.reset();
+    cockpit.reset(sim.world);
+    diveTransition = 1;
+    renderer.setDiveTransition(1);
     get('#dive-mode').textContent = mode === 'daily' ? '每日海沟 · ' + daily.dateKey : '自由航次 · STANDARD DIVE';
     setState('PLAYING');
     void canvas.getBoundingClientRect();
@@ -116,7 +125,7 @@ async function launch(mode, profileOverride = null) {
         renderer.render(sim, snapshot);
       });
     }
-    audio.playDockHiss();
+    audio.playDiveSubmerge();
     notice.textContent = '';
     lastTime = performance.now();
   } catch (error) {
@@ -170,6 +179,10 @@ function command(name, channel, value) {
     }
   } else if (name === 'ping') sim.triggerPing();
   else if (name === 'decoy') sim.launchDecoy(aim);
+  else if (name === 'emp') sim.triggerEmp();
+  else if (name === 'ballast') sim.triggerBallastBlow();
+  else if (name === 'beacon') sim.dropBeacon();
+  else if (name === 'chart') cockpit.toggleChart();
   else if (name === 'silent') sim.toggleSilentRunning();
   else if (name === 'light') sim.toggleFloodlight();
   else if (name === 'pump') sim.toggleBilgePump();
@@ -196,9 +209,28 @@ function fillManifest(summary) {
     metric('货物 CARGO', summary.outcome === 'EXTRACTED' ? summary.cargoCount : 0, '') +
     metric('打捞收益 HAUL', '+' + summary.creditsEarned, 'CR');
   const relics = RELIC_DEFS.filter(relic => summary.relicsFound.includes(relic.id));
+  if (summary.choirHeartExtracted) relics.push(CHOIR_HEART_DEF);
   get('#manifest-relics').textContent = summary.outcome === 'DESTROYED'
     ? losses[summary.causeOfLoss] ?? '船体失事 · VESSEL LOST'
     : '遗物 RELICS  /  ' + (relics.length ? relics.map(relic => relic.zhName).join(' · ') : '—');
+}
+
+function fillManifestBounties(completed, credits) {
+  const awards = BOUNTY_DEFS.filter(({ id }) => completed.includes(id));
+  manifestBounties.hidden = !awards.length;
+  manifestBounties.replaceChildren();
+  if (!awards.length) return;
+  const heading = document.createElement('strong');
+  heading.textContent = '赏金到账 · BOUNTIES  +' + credits.toLocaleString() + ' CR';
+  const names = document.createElement('span');
+  names.textContent = awards.map(({ zhName }) => zhName).join(' · ');
+  manifestBounties.append(heading, names);
+  if (completed.includes('abyssal_choir')) {
+    const seal = document.createElement('span');
+    seal.className = 'master-seal';
+    seal.textContent = '深渊主宰 · ABYSSAL MASTER';
+    manifestBounties.append(seal);
+  }
 }
 
 function recordFinalSample(summary) {
@@ -211,7 +243,8 @@ function recordFinalSample(summary) {
 function saveManifest() {
   saveFailed = false;
   manifestNotice.textContent = '写入黑匣子 · LOGGING';
-  manifestSave = api.completeDive(manifest).then(({ profile }) => {
+  manifestSave = api.completeDive(manifest).then(({ profile, newlyCompletedBounties = [], bountyCredits = 0 }) => {
+    fillManifestBounties(newlyCompletedBounties, bountyCredits);
     manifestNotice.textContent = '黑匣子已写入 · LOGGED';
     return profile;
   }, error => {
@@ -226,6 +259,7 @@ function endDive(summary) {
   if (state !== 'PLAYING') return;
   recordFinalSample(summary);
   manifest = summary;
+  fillManifestBounties([], 0);
   saveManifest();
   setState('SUMMARY_OVERLAY');
   fillManifest(manifest);
@@ -321,11 +355,22 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && piloting()) togglePause();
 });
 
+function aimFromPointer() {
+  if (!renderer.width || !renderer.height) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = pointer.x - rect.left - rect.width / 2;
+  const y = pointer.y - rect.top - rect.height / 2;
+  const angle = cockpit.tiltDegrees * Math.PI / 180;
+  const localX = renderer.width / 2 + x * Math.cos(angle) + y * Math.sin(angle);
+  const localY = renderer.height / 2 - x * Math.sin(angle) + y * Math.cos(angle);
+  const point = renderer.project(snapshot.sub.x, snapshot.sub.y, snapshot.camera);
+  aim = Math.atan2(localY - point.y, localX - point.x);
+  renderer.pointer = { x: localX, y: localY };
+}
+
 function updatePointer(event) {
   pointer = { x: event.clientX, y: event.clientY };
-  aim = renderer.aimAngle(pointer.x, pointer.y, snapshot);
-  const rect = canvas.getBoundingClientRect();
-  renderer.pointer = { x: pointer.x - rect.left, y: pointer.y - rect.top };
+  aimFromPointer();
 }
 
 canvas.addEventListener('pointermove', event => { if (piloting()) updatePointer(event); });
@@ -351,10 +396,18 @@ const axis = (positive, alternatePositive, negative, alternateNegative) =>
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.075, Math.max(0, (now - lastTime) / 1000));
+  const elapsed = Math.max(0, (now - lastTime) / 1000);
+  const dt = Math.min(0.075, elapsed);
   lastTime = now;
-  if (state !== 'PLAYING' || paused) return;
-  if (pointer) aim = renderer.aimAngle(pointer.x, pointer.y, snapshot);
+  if (state !== 'PLAYING') return;
+  const transitioning = diveTransition > 0;
+  diveTransition = Math.max(0, diveTransition - elapsed);
+  renderer.setDiveTransition(diveTransition);
+  if (paused) {
+    if (transitioning) renderer.render(sim, snapshot);
+    return;
+  }
+  if (pointer) aimFromPointer();
   sim.setInput({ moveX: axis('KeyD', 'ArrowRight', 'KeyA', 'ArrowLeft'), moveY: axis('KeyS', 'ArrowDown', 'KeyW', 'ArrowUp'),
     aimAngle: aim, firingCutter: cutterPointer !== null });
   const events = sim.step(dt);

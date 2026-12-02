@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#10161d">
   <meta name="description" content="深渊回响：潜钟09 · ABYSSAL ECHO: BATHYSPHERE-09">
   <title>深渊回响 · 潜钟09 | ABYSSAL ECHO</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./css/style.css">
 </head>
 <body>
@@ -55,19 +56,30 @@
             <span id="stratum" class="stratum"></span>
             <span id="dive-alert" class="dive-alert" role="status"></span>
             <span id="pressure" class="pressure mono"></span>
+            <button id="chart-button" class="trim-button chart-button" type="button" data-command="chart" aria-controls="sonar-chart" aria-expanded="false"><kbd>TAB</kbd> 海图 <small>CHART</small></button>
           </div>
           <div class="viewport">
             <canvas id="ocean" aria-label="前视观察窗。鼠标瞄准，左键切割，右键发射诱饵。"></canvas>
+            <canvas id="sonar-chart" class="sonar-chart" aria-label="已探明的海沟航图" hidden></canvas>
+            <canvas id="sonar-mini" class="sonar-mini" aria-label="附近海沟航图"></canvas>
             <div class="viewport-corners" aria-hidden="true"></div>
+            <div id="telex-strip" class="telex-strip" role="status" aria-atomic="true"></div>
+            <div id="rim-compass" class="rim-compass" aria-label="周向导航">
+              <span class="rim-pip dock-pip"><i aria-hidden="true"></i><span></span></span>
+              <span class="rim-pip buoy-pip" hidden><i aria-hidden="true"></i><span></span></span>
+              <span class="rim-pip choir-pip" hidden><i aria-hidden="true"></i><span></span></span>
+            </div>
             <span id="scope-readout" class="scope-readout mono"></span>
             <button id="dock-button" type="button" class="dock-button" data-command="dock" hidden><kbd>R</kbd> 对接船坞 <small>DOCK</small></button>
-            <span class="scope-key" aria-hidden="true"><i></i> HYDROPHONE</span>
           </div>
           <div class="scope-footer">
-            <span><kbd>WASD</kbd><kbd>↑↓←→</kbd> 推进</span>
-            <span><kbd>鼠标</kbd> 瞄准</span>
-            <span><kbd>左键</kbd> 等离子切割</span>
-            <span><kbd>右键</kbd> 发射诱饵</span>
+            <span><kbd>WASD</kbd>推进</span>
+            <span><kbd>鼠标</kbd>瞄准 · 左键切割</span>
+            <span><kbd>Tab</kbd>海图</span>
+            <span><kbd>Space</kbd>声呐</span>
+            <span><kbd>X</kbd>EMP</span>
+            <span><kbd>B</kbd>急吹</span>
+            <span><kbd>G</kbd>浮标</span>
           </div>
         </section>
 
@@ -100,6 +112,7 @@
           <div class="manifest-metrics" id="manifest-metrics"></div>
           <div class="manifest-chart chart-frame"><canvas id="manifest-chart" aria-label="本次下潜深度和船体曲线"></canvas></div>
           <div class="manifest-relics" id="manifest-relics"></div>
+          <div id="manifest-bounties" class="manifest-bounties" role="status" hidden></div>
           <p id="manifest-notice" class="notice" role="status"></p>
           <footer class="manifest-actions">
             <button class="launch-button" type="button" data-action="drydock">进入干船坞 <small>DRYDOCK</small></button>
@@ -120,6 +133,7 @@
       </header>
       <div class="dock-heading">
         <div><p class="eyebrow"><i></i> SURFACE OPERATIONS</p><h2>潜钟09 · 干船坞 <small>DRYDOCK</small></h2></div>
+        <span id="master-seal" class="master-seal" hidden>深渊主宰 <small>ABYSSAL MASTER</small></span>
         <div class="dock-totals"><div><small>信用点 CREDITS</small><strong id="dock-credits">—</strong> <span>CR</span></div><div><small>最深纪录 DEEPEST</small><strong id="dock-depth">—</strong> <span>m</span></div></div>
       </div>
       <div class="dock-actions">
@@ -138,6 +152,7 @@
         <button type="button" role="tab" id="tab-refit" aria-controls="refit-pane" data-tab="refit" aria-selected="true">改装台 <small>REFIT</small></button>
         <button type="button" role="tab" id="tab-vault" aria-controls="vault-pane" data-tab="vault" aria-selected="false" tabindex="-1">深渊图鉴与遗物 <small>VAULT &amp; FAUNA</small></button>
         <button type="button" role="tab" id="tab-telemetry" aria-controls="telemetry-pane" data-tab="telemetry" aria-selected="false" tabindex="-1">黑匣子与每日榜单 <small>TELEMETRY &amp; DAILY</small></button>
+        <button type="button" role="tab" id="tab-bounties" aria-controls="bounties-pane" data-tab="bounties" aria-selected="false" tabindex="-1">深渊赏金 <small>BOUNTIES</small></button>
       </nav>
       <div class="dock-content">
         <section id="refit-pane" class="dock-pane refit-pane" role="tabpanel" aria-labelledby="tab-refit">
@@ -156,13 +171,17 @@
             <div class="fauna-notes">
               <h3>深渊生物 <small>FAUNA FIELD PLATE</small></h3>
               <div class="fauna-grid">
-                <article><strong>淤泥潜猎者</strong><small>SILT STALKER</small><p>光照锁定 / 中声触发</p></article>
-                <article><strong>伏特鳗群</strong><small>VOLTAIC EELS</small><p>负载 &gt;65% / 吸附耗电</p></article>
-                <article><strong>盲眼回声利维坦</strong><small>ECHOLOCATION LEVIATHAN</small><p>纯声盲猎 / 诱饵可引</p></article>
-                <article><strong>深渊拟态鮟鱇</strong><small>CRYSTALLINE MIMIC</small><p>伪装水晶 / 2级声呐识破</p></article>
+                <article><strong>淤泥潜猎者</strong><small>SILT STALKER</small><p>光照锁定 / 中声触发</p><p class="field-note">水母群忽然散开时，留心灯束尽头的淤泥。</p></article>
+                <article><strong>伏特鳗群</strong><small>VOLTAIC EELS</small><p>负载 &gt;65% / 吸附耗电</p><p class="field-note">贴着舷窗游过的蓝光，正沿着母线找电。</p></article>
+                <article><strong>盲眼回声利维坦</strong><small>ECHOLOCATION LEVIATHAN</small><p>纯声盲猎 / 诱饵可引</p><p class="field-note">第一声低鸣是测距，第二声往往已在舷边。</p></article>
+                <article><strong>深渊拟态鮟鱇</strong><small>CRYSTALLINE MIMIC</small><p>伪装水晶 / 2级声呐识破</p><p class="field-note">如果水晶在黑暗里起伏，先给它一个声呐回波。</p></article>
               </div>
             </div>
           </div>
+        </section>
+        <section id="bounties-pane" class="dock-pane bounties-pane panel" role="tabpanel" aria-labelledby="tab-bounties" hidden>
+          <h3>赏金委托 <small>SALVAGE CONTRACTS</small><span id="bounty-count" class="mono"></span></h3>
+          <div id="bounty-grid" class="bounty-grid"></div>
         </section>
         <section id="telemetry-pane" class="dock-pane telemetry-pane" role="tabpanel" aria-labelledby="tab-telemetry" hidden>
           <div class="telemetry-main panel">

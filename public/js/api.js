@@ -1,16 +1,40 @@
-import { DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, clamp, getUpgradeStats } from './engine/constants.js';
+import {
+  BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, clamp, evaluateBounties, getUpgradeStats,
+} from './engine/constants.js';
 
 const storageKey = 'abyssal-echo.offline.v1';
 const relicIds = new Set(RELIC_DEFS.map(relic => relic.id));
+const bountyIds = new Set(BOUNTY_DEFS.map(bounty => bounty.id));
 const repairRate = 0.45;
 const safetyRatio = 0.45;
 const decoyCost = 18;
 const freshProfile = () => ({
   credits: 80, upgrades: { ...DEFAULT_UPGRADES }, hull: 100, maxHull: 100, decoys: 3, maxDecoys: 3,
-  discoveredRelics: [], totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
+  discoveredRelics: [], completedBounties: [], abyssalMaster: false,
+  totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
 });
 const freshStore = () => ({ profile: freshProfile(), dives: [], dailyLeaderboards: {} });
 const today = () => new Date().toISOString().slice(0, 10);
+
+function syncOfflineStats(profile) {
+  const stats = getUpgradeStats(profile.upgrades);
+  const { maxHull, maxDecoys, crushDepth, ballastCharges } = stats;
+  Object.assign(profile, { stats, maxHull, maxDecoys, crushDepth, ballastCharges });
+}
+
+function migrateOfflineStore(saved) {
+  const { repairCost, restockCost, ...previous } = saved?.profile ?? {};
+  const profile = {
+    ...freshProfile(), ...previous,
+    upgrades: { ...DEFAULT_UPGRADES, ...previous.upgrades },
+    discoveredRelics: Array.isArray(previous.discoveredRelics) ? previous.discoveredRelics : [],
+    completedBounties: Array.isArray(previous.completedBounties)
+      ? [...new Set(previous.completedBounties.filter(id => bountyIds.has(id)))] : [],
+  };
+  profile.abyssalMaster = previous.abyssalMaster === true || profile.completedBounties.includes('abyssal_choir');
+  syncOfflineStats(profile);
+  return { ...freshStore(), ...saved, profile, dives: Array.isArray(saved?.dives) ? saved.dives : [] };
+}
 
 export function serviceCosts(profile) {
   const repair = profile.repairCost ?? Math.ceil(Math.max(0, profile.maxHull - profile.hull) * repairRate);
@@ -22,6 +46,7 @@ export class AbyssApi extends EventTarget {
   connection = 'connecting';
   offlineStore = null;
   onlineProfile = null;
+  offlinePersistence = true;
 
   setConnection(state) {
     if (state === this.connection) return;
@@ -60,25 +85,33 @@ export class AbyssApi extends EventTarget {
       return payload;
     }
     this.setConnection('offline');
-    if (!this.offlineStore) {
-      try {
-        this.offlineStore = JSON.parse(localStorage.getItem(storageKey));
-      } catch {
-        // Private storage can be unavailable even while the dive is playable.
-      }
-      if (!this.offlineStore) {
-        this.offlineStore = freshStore();
-        if (this.onlineProfile) {
-          const { repairCost, restockCost, ...profile } = this.onlineProfile;
-          this.offlineStore.profile = structuredClone(profile);
-        }
-      }
+    const write = body !== undefined;
+    const apply = () => this.applyOffline(offline, write);
+    // Serialize updates across tabs so one contract cannot be redeemed twice.
+    if (write && globalThis.navigator?.locks) return navigator.locks.request(storageKey, apply);
+    return apply();
+  }
+
+  applyOffline(action, write) {
+    let saved;
+    if (this.offlinePersistence) {
+      try { saved = JSON.parse(localStorage.getItem(storageKey)); }
+      catch { /* A malformed save or restricted browsing still allows a live session. */ }
     }
-    const store = structuredClone(this.offlineStore);
-    const result = offline(store);
-    if (body !== undefined) {
+    const source = saved?.profile ? migrateOfflineStore(saved)
+      : this.offlineStore ?? migrateOfflineStore({ profile: this.onlineProfile });
+    const store = structuredClone(source);
+    this.offlineStore = source;
+    const result = action(store);
+    if (write) {
+      syncOfflineStats(store.profile);
       this.offlineStore = store;
-      try { localStorage.setItem(storageKey, JSON.stringify(store)); } catch { /* Keep the live session usable. */ }
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(store));
+        this.offlinePersistence = true;
+      } catch {
+        this.offlinePersistence = false;
+      }
     }
     return result;
   }
@@ -141,19 +174,28 @@ export class AbyssApi extends EventTarget {
 
   completeDive(summary) {
     const { outcome, mode, seed, maxDepth, durationSec, creditsEarned, cargoCount, relicsFound,
-      causeOfLoss, hullRemaining, decoysUsed, telemetrySamples } = summary;
+      causeOfLoss, hullRemaining, decoysUsed, telemetrySamples, vaultsBreached, alertsTriggered, choirHeartExtracted } = summary;
     const body = { outcome: outcome === 'ABORTED' ? 'DESTROYED' : outcome, mode, seed, maxDepth, durationSec,
       creditsEarned, cargoCount, relicsFound, causeOfLoss: outcome === 'ABORTED' ? 'DIVE_ABORTED' : causeOfLoss,
-      hullRemaining, decoysUsed, telemetrySamples: telemetrySamples.slice(-180) };
+      hullRemaining, decoysUsed, telemetrySamples: telemetrySamples.slice(-180),
+      vaultsBreached: Math.trunc(clamp(vaultsBreached ?? 0, 0, 64)),
+      alertsTriggered: Math.trunc(clamp(alertsTriggered ?? 0, 0, 10000)),
+      choirHeartExtracted: outcome === 'EXTRACTED' && choirHeartExtracted === true };
     return this.request('dives/complete', body, store => {
       const { profile, dives } = store;
       const extracted = body.outcome === 'EXTRACTED';
       const diveRecord = { ...body, id: profile.totalDives + 1, timestamp: new Date().toISOString(),
         creditsEarned: extracted ? creditsEarned : 0,
-        relicsFound: extracted ? relicsFound.filter(id => relicIds.has(id)) : [] };
+        relicsFound: extracted ? [...new Set(relicsFound.filter(id => relicIds.has(id)))] : [] };
+      const newlyCompletedBounties = evaluateBounties(diveRecord).filter(id => !profile.completedBounties.includes(id));
+      const bountyCredits = BOUNTY_DEFS.reduce((sum, { id, reward }) =>
+        sum + (newlyCompletedBounties.includes(id) ? reward : 0), 0);
+      Object.assign(diveRecord, { newlyCompletedBounties, bountyCredits });
+      profile.completedBounties.push(...newlyCompletedBounties);
+      if (profile.completedBounties.includes('abyssal_choir')) profile.abyssalMaster = true;
       const preserveCondition = extracted || (diveRecord.outcome === 'DESTROYED' && diveRecord.causeOfLoss === 'DIVE_ABORTED');
       profile.totalDives++;
-      profile.credits += diveRecord.creditsEarned;
+      profile.credits = Math.min(Number.MAX_SAFE_INTEGER, profile.credits + diveRecord.creditsEarned + bountyCredits);
       profile.deepestMeters = Math.max(profile.deepestMeters, maxDepth);
       profile.bestHaul = Math.max(profile.bestHaul, diveRecord.creditsEarned);
       profile.hull = preserveCondition ? clamp(diveRecord.hullRemaining, 1, profile.maxHull) : Math.ceil(profile.maxHull * safetyRatio);
@@ -171,7 +213,7 @@ export class AbyssApi extends EventTarget {
         board.sort((a, b) => b.creditsEarned - a.creditsEarned || b.maxDepth - a.maxDepth);
         board.length = Math.min(board.length, 20);
       }
-      return { profile, diveRecord };
+      return { profile, diveRecord, newlyCompletedBounties, bountyCredits };
     });
   }
 

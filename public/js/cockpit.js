@@ -1,7 +1,19 @@
-import { RELIC_DEFS, SALVAGE_TYPES, clamp } from './engine/constants.js';
+import {
+  CHOIR_HEART_DEF, DOCK_ZONE, PX_PER_METER, RELIC_DEFS, SALVAGE_TYPES, STRATA, WORLD_HEIGHT, WORLD_WIDTH, clamp,
+} from './engine/constants.js';
 
 const keys = ['thrust', 'light', 'sonar', 'pump'];
-const samples = new Map([...SALVAGE_TYPES, ...RELIC_DEFS].map(def => [def.id, def]));
+const samples = new Map([...SALVAGE_TYPES, ...RELIC_DEFS, CHOIR_HEART_DEF].map(def => [def.id, def]));
+const bearingColors = {
+  vent: '#ff9749', relic: '#ffe386', choir: '#ffe386', beacon: '#ffcf66', predator: '#ff384c',
+  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff',
+};
+const depthMessages = [
+  [350, '母舰电文 // 进入热泉峡谷 · 上升流可借力并掩蔽声噪', 'THERMAL VENT CANYON'],
+  [750, '母舰电文 // 低语重压海沟 · 盲眼利维坦出没 · 建议静默潜航 [Q]', 'PRESSURE TRENCH'],
+  [1200, '黑匣子截获 // 探测到深渊圣咏谐波 · 1480m 以下存在超高价值核心', 'CHOIR HARMONICS'],
+];
+const chartBandRows = 16;
 const dialAngle = t => -122 + t * 244;
 const dialPoint = (degrees, radius) => {
   const radians = degrees * Math.PI / 180;
@@ -90,6 +102,369 @@ function bar(id, zh, en, extra = '') {
     '<output id="vital-' + id + '" class="mono">—</output></div><div class="bar" aria-hidden="true"><i></i></div></div>';
 }
 
+function fitInstrument(canvas, ctx) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { width, height };
+}
+
+function drawHydroscope(canvas, ctx, { noiseHistory, bearings, sub }) {
+  const size = fitInstrument(canvas, ctx);
+  if (!size) return;
+  const { width, height } = size;
+  const divide = Math.round(width * 0.65);
+  const left = 24, right = divide - 5, top = 16, bottom = height - 7;
+  const samples = noiseHistory.slice(-64);
+  ctx.fillStyle = '#041719';
+  ctx.fillRect(0, 0, width, height);
+  if (right <= left || bottom <= top) return;
+  ctx.font = '8px Consolas, monospace';
+  ctx.fillStyle = '#a8d6c6';
+  ctx.fillText('ACOUSTIC dB', 5, 10);
+  ctx.fillText('PASSIVE', divide + 5, 10, width - divide - 8);
+  ctx.lineWidth = 1;
+  const plotY = db => bottom - (bottom - top) * clamp(db / 130, 0, 1);
+  const plotX = i => right - (samples.length - 1 - i) * (right - left) / 63;
+  ctx.beginPath();
+  for (const db of [0, 40, 80, 120]) {
+    const y = plotY(db);
+    ctx.fillStyle = '#77a498';
+    ctx.fillText(db, 4, y + 2);
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+  }
+  for (let i = 0; i <= 6; i++) {
+    const x = left + i / 6 * (right - left);
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+  }
+  ctx.moveTo(divide + 0.5, 3);
+  ctx.lineTo(divide + 0.5, height - 3);
+  ctx.strokeStyle = '#54897e55';
+  ctx.stroke();
+  samples.forEach(({ spike, predator }, i) => {
+    if (!spike && !predator) return;
+    ctx.fillStyle = spike ? '#ff384c50' : '#ff425d2e';
+    ctx.fillRect(plotX(i), top, Math.max(1, (right - left) / 63), bottom - top);
+  });
+  if (samples.length) {
+    ctx.beginPath();
+    samples.forEach(({ db }, i) => {
+      if (i === 0) ctx.moveTo(plotX(i), plotY(db));
+      else ctx.lineTo(plotX(i), plotY(db));
+    });
+    ctx.strokeStyle = samples.at(-1).spike ? '#ff6674' : '#7bffd7';
+    ctx.shadowColor = ctx.strokeStyle;
+    ctx.shadowBlur = 4;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  const x = (divide + width) / 2, y = (top + height) / 2;
+  const radius = Math.min((width - divide) / 2 - 4, (height - top) / 2 - 4);
+  if (radius <= 2) return;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.moveTo(x + radius / 2, y);
+  ctx.arc(x, y, radius / 2, 0, Math.PI * 2);
+  ctx.moveTo(x - radius, y);
+  ctx.lineTo(x + radius, y);
+  ctx.moveTo(x, y - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.strokeStyle = '#73bdae60';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + Math.cos(sub.aimAngle) * radius, y + Math.sin(sub.aimAngle) * radius);
+  ctx.strokeStyle = '#85f0c869';
+  ctx.stroke();
+  for (const { angle, strength, kind } of bearings) {
+    const distance = radius * (0.37 + 0.57 * (1 - strength));
+    ctx.fillStyle = bearingColors[kind] ?? '#8af7d8';
+    ctx.globalAlpha = 0.48 + 0.52 * strength;
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, 1.7 + strength, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+class SonarChart {
+  constructor(canvas, miniature) {
+    this.canvas = canvas;
+    this.miniature = miniature;
+    this.context = canvas.getContext('2d');
+    this.miniContext = miniature.getContext('2d');
+  }
+
+  reset(world) {
+    this.world = world;
+    this.explored = new Set();
+    this.contacts = new Map();
+    this.waves = new Map();
+    this.bands = [];
+    this.projections = [];
+    this.lastPosition = null;
+    this.lastSurvey = -1;
+  }
+
+  revealCell(column, row) {
+    const { cols, rows, cellSize, cellSegments } = this.world;
+    if (column < 0 || column >= cols || row < 0 || row >= rows) return;
+    const index = row * cols + column;
+    if (this.explored.has(index)) return;
+    this.explored.add(index);
+    const band = this.bands[Math.floor(row / chartBandRows)] ??= { cells: new Path2D(), contours: new Path2D() };
+    band.cells.rect(column * cellSize, row * cellSize, cellSize, cellSize);
+    for (const { x1, y1, x2, y2 } of cellSegments[index] ?? []) {
+      band.contours.moveTo(x1, y1);
+      band.contours.lineTo(x2, y2);
+    }
+  }
+
+  revealArea(x, y, radius) {
+    const { cellSize } = this.world;
+    for (let row = Math.floor((y - radius) / cellSize); row <= Math.floor((y + radius) / cellSize); row++) {
+      for (let col = Math.floor((x - radius) / cellSize); col <= Math.floor((x + radius) / cellSize); col++) {
+        if (Math.hypot((col + 0.5) * cellSize - x, (row + 0.5) * cellSize - y) <= radius) this.revealCell(col, row);
+      }
+    }
+  }
+
+  survey({ sub, time, nodes, vents, vaults, echoes, sonarWaves }) {
+    if (this.lastSurvey === time) return;
+    this.lastSurvey = time;
+    if (!this.lastPosition || Math.hypot(sub.x - this.lastPosition.x, sub.y - this.lastPosition.y) >= 12) {
+      this.revealArea(sub.x, sub.y, 260);
+      this.lastPosition = { x: sub.x, y: sub.y };
+    }
+    for (const { x1, y1, x2, y2 } of echoes.echoSegments) {
+      const size = this.world.cellSize;
+      const col = Math.floor((x1 + x2) / (2 * size));
+      const row = Math.floor((y1 + y2) / (2 * size));
+      this.revealCell(col, row);
+      // An echo can lie on a cell edge. Both adjacent cells retain the wall.
+      if (x1 === x2 && x1 % size === 0) this.revealCell(col - 1, row);
+      if (y1 === y2 && y1 % size === 0) this.revealCell(col, row - 1);
+    }
+    const waves = new Map(sonarWaves.map(wave => [wave.id, wave]));
+    const swept = [...sonarWaves];
+    // The engine removes a wave on the tick it reaches the outer edge.
+    for (const [id, wave] of this.waves) {
+      if (!waves.has(id)) swept.push({ ...wave, radius: wave.range });
+    }
+    this.waves = waves;
+    for (const [kind, objects] of [['vault', vaults], ['vent', vents],
+      ['choir', nodes.filter(node => node.kind === 'choir_heart')]]) {
+      for (const point of objects) {
+        const known = this.contacts.get(point.id);
+        if (known) {
+          known.opened = point.opened;
+          known.harvested = point.harvested;
+          continue;
+        }
+        const nearby = Math.hypot(point.x - sub.x, point.y - sub.y) <= 320;
+        if (nearby || swept.some(wave => Math.hypot(point.x - wave.x, point.y - wave.y) <= wave.radius)) {
+          this.contacts.set(point.id, { ...point, kind });
+        }
+      }
+    }
+  }
+
+  projectTerrain(miniature, minY, range, sx, sy, x0, y0) {
+    const view = Number(miniature);
+    const projection = this.projections[view];
+    const key = [sx, sy, x0, y0, this.explored.size].join(':');
+    if (projection?.key === key) return projection;
+    const cells = new Path2D(), contours = new Path2D();
+    const transform = new DOMMatrix([sx, 0, 0, sy, x0, y0]);
+    const bandHeight = chartBandRows * this.world.cellSize;
+    const end = Math.floor((minY + range) / bandHeight);
+    for (let index = Math.floor(minY / bandHeight); index <= end; index++) {
+      const band = this.bands[index];
+      if (!band) continue;
+      cells.addPath(band.cells, transform);
+      contours.addPath(band.contours, transform);
+    }
+    const result = { key, cells, contours };
+    this.projections[view] = result;
+    return result;
+  }
+
+  draw(snapshot, miniature = false) {
+    const canvas = miniature ? this.miniature : this.canvas;
+    const ctx = miniature ? this.miniContext : this.context;
+    const size = fitInstrument(canvas, ctx);
+    if (!size) return;
+    const { width, height } = size;
+    const { sub, stats, echoes, beacons } = snapshot;
+    const top = miniature ? 15 : 70;
+    const bottom = height - (miniature ? 4 : 45);
+    const left = miniature ? 4 : Math.min(115, width * 0.23);
+    const right = width - (miniature ? 4 : Math.min(135, width * 0.16));
+    const range = miniature ? 1100 : WORLD_HEIGHT;
+    const minY = miniature ? Math.max(0, Math.min(sub.y - range / 2, WORLD_HEIGHT - range)) : 0;
+    const minX = miniature ? Math.max(0, Math.min(sub.x - range / 2, WORLD_WIDTH - range)) : 0;
+    if (bottom <= top || right <= left) return;
+    const sx = (right - left) / (miniature ? range : WORLD_WIDTH);
+    const sy = (bottom - top) / range;
+    const px = x => left + (x - minX) * sx;
+    const py = y => top + (y - minY) * sy;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = miniature ? '#061b21e6' : '#071e28d6';
+    ctx.fillRect(0, 0, width, height);
+    ctx.font = miniature ? '8px Consolas, monospace' : '11px Consolas, monospace';
+    ctx.fillStyle = '#a8eddf';
+    ctx.fillText(miniature ? 'SONAR / LOCAL' : '声呐海图  /  SONAR CARTOGRAPHY', miniature ? 6 : left, miniature ? 10 : top - 17);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top, right - left, bottom - top);
+    ctx.clip();
+    for (const stratum of STRATA) {
+      ctx.fillStyle = stratum.accentColor + '12';
+      const y = py(stratum.minDepth * PX_PER_METER);
+      ctx.fillRect(left, y, right - left, py(stratum.maxDepth * PX_PER_METER) - y);
+    }
+    ctx.beginPath();
+    for (let x = 0; x <= WORLD_WIDTH; x += 200) {
+      ctx.moveTo(px(x), top);
+      ctx.lineTo(px(x), bottom);
+    }
+    for (let y = 0; y <= WORLD_HEIGHT; y += 500) {
+      ctx.moveTo(left, py(y));
+      ctx.lineTo(right, py(y));
+    }
+    ctx.strokeStyle = '#80cfbb27';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    const { cells, contours } = this.projectTerrain(miniature, minY, range, sx, sy, px(0), py(0));
+    ctx.fillStyle = '#53dcc229';
+    ctx.fill(cells);
+    ctx.strokeStyle = '#83f4da';
+    ctx.shadowColor = '#53e8c4';
+    ctx.shadowBlur = miniature ? 1 : 5;
+    ctx.lineWidth = miniature ? 1 : 1.25;
+    ctx.stroke(contours);
+    ctx.shadowBlur = 0;
+    const crushY = py(Math.min(stats.crushDepth * PX_PER_METER, WORLD_HEIGHT) - 12);
+    ctx.beginPath();
+    ctx.setLineDash([5, 4]);
+    ctx.moveTo(left, crushY);
+    ctx.lineTo(right, crushY);
+    ctx.strokeStyle = '#ff536a';
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (const echo of echoes.echoBlips) {
+      ctx.globalAlpha = echo.alpha;
+      ctx.fillStyle = echo.isHostile ? '#ff6172' : '#eaf5c5';
+      ctx.fillRect(px(echo.x) - 1, py(echo.y) - 1, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+    for (const contact of this.contacts.values()) {
+      if (contact.harvested) continue;
+      this.drawMark(ctx, contact.kind, px(contact.x), py(contact.y), miniature ? 2 : 3.6, contact.opened);
+    }
+    for (const buoy of beacons) this.drawMark(ctx, 'beacon', px(buoy.x), py(buoy.y), miniature ? 2.8 : 4.8);
+    const dockX = px(DOCK_ZONE.x), dockY = Math.max(top + 7, py(DOCK_ZONE.y));
+    if (py(DOCK_ZONE.y) >= top - 7) this.drawMark(ctx, 'dock', dockX, dockY, 5);
+    if (!miniature) {
+      ctx.fillStyle = '#ffcf75';
+      ctx.fillText('0m DOCK', dockX + 9, dockY + 3);
+    }
+    const playerX = px(sub.x), playerY = py(sub.y);
+    const length = miniature ? 8 : 18;
+    const aim = Math.atan2(Math.sin(sub.aimAngle) * sy, Math.cos(sub.aimAngle) * sx);
+    ctx.save();
+    ctx.translate(playerX, playerY);
+    ctx.rotate(aim);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, length, -0.4, 0.4);
+    ctx.closePath();
+    ctx.fillStyle = '#afffe146';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(length, 0);
+    ctx.strokeStyle = '#d1ffed';
+    ctx.stroke();
+    ctx.fillStyle = '#d1ffed';
+    ctx.beginPath();
+    ctx.arc(0, 0, miniature ? 2.3 : 3.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.restore();
+    ctx.strokeStyle = '#67b6a489';
+    ctx.strokeRect(left + 0.5, top + 0.5, right - left - 1, bottom - top - 1);
+    if (miniature) return;
+    ctx.fillStyle = '#b4dbcf';
+    ctx.textAlign = 'right';
+    for (const depth of [0, ...STRATA.map(layer => layer.maxDepth)]) {
+      ctx.fillText(depth + 'm', left - 10, py(depth * PX_PER_METER) + 4);
+    }
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ff8693';
+    ctx.fillText('压溃 CRUSH ' + stats.crushDepth + 'm', right + 7, crushY + 4, width - right - 10);
+    ctx.fillStyle = '#b9e3d7';
+    ctx.fillText('B–09  /  ' + Math.round(sub.depthMeters) + 'm', left, bottom + 18);
+    const legend = [['dock', '船坞'], ['beacon', '浮标'], ['vault', '密封舱'], ['vent', '热泉'], ['choir', '圣咏']];
+    if (width >= 430) legend.forEach(([kind, title], index) => {
+      const x = left - 96, y = top + 30 + index * 19;
+      this.drawMark(ctx, kind, x, y, 3);
+      ctx.fillStyle = '#a9c8be';
+      ctx.fillText(title, x + 8, y + 4);
+    });
+  }
+
+  drawMark(ctx, kind, x, y, r, opened = false) {
+    ctx.strokeStyle = { dock: '#ffcf75', beacon: '#ffcf66', vault: opened ? '#d0ae71' : '#ffbc6e',
+      vent: bearingColors.vent, choir: '#d6a1ff' }[kind];
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    if (kind === 'dock') {
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x, y + r);
+      ctx.moveTo(x - r / 2, y - r / 3);
+      ctx.lineTo(x + r / 2, y - r / 3);
+      ctx.moveTo(x - r, y + 1);
+      ctx.quadraticCurveTo(x, y + r * 1.7, x + r, y + 1);
+    } else if (kind === 'vault') {
+      ctx.rect(x - r, y - r, r * 2, r * 2);
+      if (opened) {
+        ctx.moveTo(x - r, y + r);
+        ctx.lineTo(x + r, y - r);
+      }
+    } else if (kind === 'vent') {
+      ctx.moveTo(x - r, y + r);
+      ctx.lineTo(x, y - r);
+      ctx.lineTo(x + r, y + r);
+      ctx.closePath();
+    } else {
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x + r, y);
+      ctx.lineTo(x, y + r);
+      ctx.lineTo(x - r, y);
+      ctx.closePath();
+      if (kind === 'beacon') ctx.fill();
+    }
+    ctx.stroke();
+  }
+}
+
+function updatePips(rack, count, capacity) {
+  if (rack.childElementCount !== capacity) rack.innerHTML = '<i></i>'.repeat(capacity);
+  [...rack.children].forEach((pip, index) => pip.classList.toggle('loaded', index < count));
+  rack.setAttribute('aria-label', count + '/' + capacity);
+}
+
 export class CockpitController {
   constructor(root, onCommand) {
     this.root = root;
@@ -100,6 +475,10 @@ export class CockpitController {
     this.noise = new NeedleGauge(get('#noise-panel'), { id: 'noise', name: '声噪', en: 'NOISE', unit: 'dB',
       minimum: 0, maximum: 130, labels: [[0, 0], [0.25, 33], [0.5, 65], [0.75, 98], [1, 130]],
       zones: [[0, 0.3, '#487851'], [0.3, 0.63, '#a16b24'], [0.63, 1, '#a93640']] });
+    get('#noise-panel').insertAdjacentHTML('beforeend',
+      '<div class="hydroscope-frame"><canvas id="hydroscope" class="hydroscope" aria-label="声学示波器与水听器"></canvas></div>');
+    this.hydroscope = get('#hydroscope');
+    this.hydroContext = this.hydroscope.getContext('2d', { alpha: false });
     this.core = new NeedleGauge(get('#core-panel'), { id: 'core', name: '反应堆', en: 'CORE', unit: '°C',
       minimum: 16, maximum: 112, labels: [[0, 16], [0.25, 40], [0.5, 64], [0.75, 88], [1, 112]],
       zones: [[0, 0.65, '#4b7760'], [0.65, 0.875, '#a16b24'], [0.875, 1, '#a93640']],
@@ -122,11 +501,17 @@ export class CockpitController {
       '<div class="presets">' + [['balanced', '均衡', 'BAL'], ['full', '全速', 'FULL'], ['stealth', '静默', 'STEALTH']]
         .map(([id, zh, en], i) => '<button type="button" class="trim-button" data-command="' + id + '" aria-pressed="false"><kbd>' + (i + 1) +
           '</kbd> ' + zh + ' <small>' + en + '</small></button>').join('') + '</div>';
-    get('#weapons-panel').innerHTML =
-      '<button type="button" class="ping-button" data-command="ping"><span class="ping-ring" aria-hidden="true"><i>◉</i></span>' +
-      '<span>声呐 <small>PING</small><kbd>SPACE</kbd></span></button>' +
-      '<button type="button" class="decoy-button" data-command="decoy" title="发射诱饵 [F / 右键]">' +
-      '<span>诱饵 <small>DECOY</small> <kbd>F</kbd></span><span class="tube-rack"></span></button>';
+    get('#weapons-panel').innerHTML = heading('战术甲板', 'TACTICAL') + '<div class="weapon-bank">' +
+      '<button type="button" class="ping-button" data-command="ping" aria-label="主动声呐 SONAR PING [Space]">' +
+      '<span class="ping-ring" aria-hidden="true"><i>◉</i></span><span>声呐 <small>PING</small></span><kbd>SPACE</kbd></button>' +
+      '<button type="button" class="decoy-button" data-command="decoy" aria-label="诱饵弹 DECOY FLARE [F 或右键]">' +
+      '<span>诱饵 <small>DECOY</small></span><kbd>F</kbd><span class="tube-rack"></span></button>' +
+      '<button type="button" class="emp-button" data-command="emp" aria-label="伏打电磁脉冲 VOLTAIC EMP [X]，消耗 20 电池">' +
+      '<span class="ping-ring" aria-hidden="true"><i>ϟ</i></span><span>EMP <small>20 BAT</small></span><kbd>X</kbd></button>' +
+      '<button type="button" class="ballast-button" data-command="ballast" aria-label="压载急吹 BALLAST BLOW [B]">' +
+      '<span>急吹 <small>BLOW</small></span><kbd>B</kbd><span class="tube-rack"></span></button>' +
+      '<button type="button" class="beacon-button" data-command="beacon" aria-label="中继浮标 RELAY BUOY [G]">' +
+      '<span>浮标 <small>BUOY</small></span><kbd>G</kbd><span class="tube-rack"></span></button></div>';
     get('#cargo-panel').innerHTML = heading('打捞舱', 'CARGO') + '<span id="cargo-count" class="cargo-count mono"></span>' +
       '<div class="cargo-grid"></div><div class="haul-total"><small>估值 HAUL</small> <strong class="mono"></strong> <span>CR</span></div>';
 
@@ -141,7 +526,14 @@ export class CockpitController {
     this.overload = get('#overload');
     this.ping = get('.ping-button');
     this.decoy = get('.decoy-button');
-    this.tubes = get('.tube-rack');
+    this.emp = get('.emp-button');
+    this.ballast = get('.ballast-button');
+    this.beacon = get('.beacon-button');
+    this.chartButton = get('#chart-button');
+    this.chart = new SonarChart(get('#sonar-chart'), get('#sonar-mini'));
+    this.rim = get('#rim-compass');
+    this.rimPips = [...this.rim.children];
+    this.telex = get('#telex-strip');
     this.cargo = get('.cargo-grid');
     this.cargoCount = get('#cargo-count');
     this.haul = get('.haul-total strong');
@@ -161,15 +553,54 @@ export class CockpitController {
     });
   }
 
-  reset() {
+  reset(world) {
     for (const gauge of [this.depth, this.noise, this.core]) gauge.initialized = false;
     this.cooldown = this.cooldownMax = 0;
     this.flash = null;
+    this.milestones = new Set();
+    this.telexQueue = [];
+    this.telexUntil = 0;
+    this.telex.classList.remove('visible');
+    this.telex.replaceChildren();
+    this.chart.reset(world);
+    this.toggleChart(false);
+    this.tiltDegrees = 0;
+    for (const property of ['shake-x', 'shake-y', 'tilt']) this.root.style.removeProperty('--cabin-' + property);
     this.setPreset('balanced');
+  }
+
+  toggleChart(open = this.chart.canvas.hidden) {
+    this.chart.canvas.hidden = !open;
+    this.chart.miniature.hidden = open;
+    this.chartButton.setAttribute('aria-expanded', String(open));
   }
 
   setPreset(name) {
     for (const button of this.presetButtons) button.setAttribute('aria-pressed', String(button.dataset.command === name));
+  }
+
+  queueTelex(milestone, message, caption) {
+    if (this.milestones.has(milestone)) return;
+    this.milestones.add(milestone);
+    this.telexQueue.push({ message, caption });
+  }
+
+  updateTelex(depth, time) {
+    for (const [threshold, message, caption] of depthMessages) {
+      if (depth >= threshold) this.queueTelex(threshold, message, caption);
+    }
+    if (time >= this.telexUntil) {
+      const item = this.telexQueue.shift();
+      if (item) {
+        const caption = document.createElement('small');
+        caption.textContent = item.caption;
+        this.telex.replaceChildren(document.createTextNode(item.message), caption);
+        this.telexUntil = time + 4.5;
+      }
+    }
+    const remaining = this.telexUntil - time;
+    this.telex.style.setProperty('--telex-opacity', clamp(remaining / 0.45, 0, 1).toFixed(3));
+    this.telex.classList.toggle('visible', remaining > 0);
   }
 
   handleEvents(events, time) {
@@ -177,13 +608,99 @@ export class CockpitController {
       if (e.type === 'HARVEST_COMPLETE') {
         const def = samples.get(e.node.typeId);
         this.flash = { until: time + 2.4, text: '+ ' + (def?.zhName ?? e.node.name) + ' · ' + e.node.value + ' CR' };
+        if (e.node.kind === 'relic') {
+          this.queueTelex('relic', '母舰电文 // 首件遗物入舱 · 航次记录已封存', 'RELIC SECURED');
+        }
+        if (e.node.kind === 'choir_heart' || e.node.typeId === CHOIR_HEART_DEF.id) {
+          this.queueTelex('choir', '黑匣子截获 // 圣咏核心入舱 · 母舰已为你点亮返航灯', 'CHOIR HEART ABOARD');
+        }
       }
       if (e.type === 'BREACH_SEALED') this.flash = { until: time + 1.7, text: '破口已焊合 · BREACH SEALED' };
+      if (e.type === 'VAULT_BREACHED') this.queueTelex('vault', '母舰电文 // 首座密封舱已破拆 · 打捞通道开启', 'VAULT BREACHED');
+      const tactical = {
+        VAULT_BREACHED: '密封舱门已切开 · VAULT BREACHED',
+        EMP_BLAST: '伏打脉冲已释放 · EMP DISCHARGED',
+        BALLAST_BLOW: '压载急吹 · BALLAST BLOW',
+        BEACON_DROPPED: '中继浮标已释放 · RELAY DEPLOYED',
+      }[e.type];
+      if (tactical) this.flash = { until: time + 2.4, text: tactical };
     }
+  }
+
+  updateCabin({ sub, camera }) {
+    const power = sub.cabinPower ?? 1;
+    const thermalTrip = sub.thermalTrip > 0;
+    this.tiltDegrees = Number(((sub.tilt || 0) * 1.8).toFixed(3));
+    const levels = {
+      'shake-x': (camera.shakeX * 0.65).toFixed(2) + 'px',
+      'shake-y': (camera.shakeY * 0.65).toFixed(2) + 'px',
+      tilt: this.tiltDegrees.toFixed(3) + 'deg',
+      power: clamp(power, 0.15, 1).toFixed(3),
+      stress: clamp((sub.crushRatio - 0.8) / 0.3, 0, 1).toFixed(3),
+      thermal: clamp((sub.heat - 65) / 35 + (sub.inVent ? 0.35 : 0), 0, 1).toFixed(3),
+      depth: clamp(sub.depthMeters / 1650, 0, 1).toFixed(3),
+    };
+    for (const [name, value] of Object.entries(levels)) this.root.style.setProperty('--cabin-' + name, value);
+    this.root.classList.toggle('silent', sub.silentRunning);
+    this.root.classList.toggle('brownout', power < 0.72 || thermalTrip);
+    this.root.classList.toggle('thermal-trip', thermalTrip);
+    this.root.classList.toggle('overpressure', sub.crushRatio >= 0.85);
+    this.root.classList.toggle('in-current', !!sub.inCurrent);
+  }
+
+  updateCompass({ sub, stats, bearings, beacons, nodes }, canDock) {
+    const width = this.rim.clientWidth;
+    const height = this.rim.clientHeight;
+    const trackX = Math.max(0, width / 2 - 52);
+    const trackY = Math.max(0, height / 2 - 44);
+    if (!trackX || !trackY) return;
+    const carryingChoir = sub.cargo.some(item => item.kind === 'choir_heart' || item.typeId === CHOIR_HEART_DEF.id);
+    this.rimPips[0].classList.toggle('return-urgent',
+      carryingChoir || sub.cargo.length >= stats.cargoCapacity || sub.oxygen < 35 || sub.hull / stats.maxHull < 0.4);
+    const distance = point => Math.hypot(point.x - sub.x, point.y - sub.y);
+    let nearest = null;
+    for (const buoy of beacons) {
+      if (!nearest || distance(buoy) < distance(nearest)) nearest = buoy;
+    }
+    const choir = nodes.find(node => node.kind === 'choir_heart' && !node.harvested);
+    const heardChoir = choir && (this.chart.contacts.has(choir.id) || bearings.some(bearing => bearing.kind === 'choir'));
+    const targets = [[DOCK_ZONE, '船坞'], [nearest, '◆ 浮标'], [heardChoir ? choir : null, '✦ 圣咏']];
+    const mini = this.chart.miniature;
+    const miniLeft = mini.hidden ? Infinity : width / 2 - mini.clientWidth - 15;
+    const miniTop = height / 2 - mini.clientHeight - 14;
+    const placed = [];
+    targets.forEach(([target, label], index) => {
+      const pip = this.rimPips[index];
+      pip.hidden = !target;
+      if (!target) return;
+      const dx = target.x - sub.x, dy = target.y - sub.y;
+      const angle = distance(target) < 1 ? -Math.PI / 2 : Math.atan2(dy, dx);
+      const phi = Math.atan2(Math.sin(angle) / trackY, Math.cos(angle) / trackX);
+      const offset = Math.min(0.5, 98 / Math.hypot(trackX * Math.sin(phi), trackY * Math.cos(phi)));
+      for (const step of [0, 1, -1, 2, -2, 3, -3]) {
+        const px = trackX * Math.cos(phi + step * offset), py = trackY * Math.sin(phi + step * offset);
+        const dockOverlap = canDock && py > height / 2 - 60 && Math.abs(px) < 120;
+        const miniOverlap = px + 45 > miniLeft && py + 11 > miniTop;
+        const pipOverlap = placed.some(point => Math.abs(point.px - px) < 95 && Math.abs(point.py - py) < 22);
+        if ((dockOverlap || miniOverlap || pipOverlap) && step !== -3) continue;
+        placed.push({ px, py });
+        pip.style.setProperty('--pip-x', px.toFixed(1) + 'px');
+        pip.style.setProperty('--pip-y', py.toFixed(1) + 'px');
+        break;
+      }
+      pip.style.setProperty('--bearing', angle.toFixed(3) + 'rad');
+      assign(pip.lastElementChild, label + ' ' + Math.round(distance(target) / PX_PER_METER) + 'm');
+    });
   }
 
   update(snapshot, canDock, dt = 1 / 60) {
     const { sub, stats, stratum, sonarCooldown, time } = snapshot;
+    this.chart.survey(snapshot);
+    this.chart.draw(snapshot, this.chart.canvas.hidden);
+    drawHydroscope(this.hydroscope, this.hydroContext, snapshot);
+    this.updateCompass(snapshot, canDock);
+    this.updateCabin(snapshot);
+    this.updateTelex(sub.depthMeters, time);
     const stress = clamp((sub.crushRatio - 0.85) * 9, 0, 3);
     this.depth.update(sub.depthMeters, dt, Math.sin(time * 57) * stress);
     this.noise.update(sub.noiseDb, dt);
@@ -192,7 +709,6 @@ export class CockpitController {
     assign(this.crushLimit, '压溃 ' + stats.crushDepth + ' m');
     assign(this.load, Math.round(sub.totalLoad) + '%');
     this.overload.classList.toggle('alarm', sub.totalLoad > 100 || sub.thermalTrip > 0);
-    this.root.classList.toggle('silent', sub.silentRunning);
     const values = [[sub.hull, stats.maxHull], [sub.oxygen, 100], [sub.battery, stats.maxBattery]];
     for (const [i, { value, bar: fill }] of this.vitals.entries()) {
       const [current, limit] = values[i];
@@ -219,9 +735,14 @@ export class CockpitController {
     this.ping.style.setProperty('--charge', (sonarCooldown > 0 ? 1 - sonarCooldown / this.cooldownMax : 1) * 100 + '%');
     this.ping.disabled = sonarCooldown > 0 || sub.thermalTrip > 0 || sub.battery < 1 || sub.powerAlloc.sonar <= 0;
     this.decoy.disabled = sub.decoys <= 0;
-    if (this.tubes.childElementCount !== stats.maxDecoys) this.tubes.innerHTML = '<i></i>'.repeat(stats.maxDecoys);
-    [...this.tubes.children].forEach((tube, i) => tube.classList.toggle('loaded', i < sub.decoys));
-    this.tubes.setAttribute('aria-label', sub.decoys + '/' + stats.maxDecoys);
+    updatePips(this.decoy.querySelector('.tube-rack'), sub.decoys, stats.maxDecoys);
+    this.emp.disabled = sub.empCooldown > 0 || sub.thermalTrip > 0 || sub.battery < 20;
+    this.emp.style.setProperty('--charge', clamp(1 - sub.empCooldown / 8, 0, 1) * 100 + '%');
+    this.ballast.disabled = sub.ballastCharges <= 0;
+    this.ballast.classList.toggle('boosting', sub.ballastBoostTimer > 0);
+    updatePips(this.ballast.querySelector('.tube-rack'), sub.ballastCharges, stats.ballastCharges);
+    this.beacon.disabled = sub.beacons <= 0;
+    updatePips(this.beacon.querySelector('.tube-rack'), sub.beacons, 3);
     this.updateCargo(sub.cargo, stats.cargoCapacity);
     assign(this.stratum, stratum.zhName + ' / ' + stratum.name);
     assign(this.pressure, sub.pressureBar.toFixed(1) + ' BAR');
@@ -234,9 +755,11 @@ export class CockpitController {
     else if (sub.crushRatio >= 0.85) alert = '! 逼近压溃深度 · PRESSURE';
     else if (sub.hull / stats.maxHull < 0.35) alert = '! 船体损伤 · CRITICAL HULL';
     else if (sub.oxygen < 20) alert = '! 氧气耗尽风险 · LOW O₂';
+    else if (sub.cuttingVault) { alert = '正在切割密封舱 · CUTTING VAULT'; state = 'flash'; }
     else if (this.flash?.until > time) { alert = this.flash.text; state = 'flash'; }
-    else if (sub.silentRunning) { alert = '静默潜航中 · SILENT RUNNING'; state = 'quiet'; }
     else if (sub.inVent) { alert = '热泉上升流 · THERMAL PLUME'; state = 'flash'; }
+    else if (sub.inCurrent) { alert = '进入深渊洋流 · ABYSSAL CURRENT'; state = 'quiet'; }
+    else if (sub.silentRunning) { alert = '静默潜航中 · SILENT RUNNING'; state = 'quiet'; }
     this.alert.dataset.level = state;
     assign(this.alert, alert);
   }
