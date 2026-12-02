@@ -1,0 +1,57 @@
+import { clamp } from './constants.js';
+
+// Also used by fauna and flares. Project normal velocity only, preserving
+// tangential momentum. Re-query after projection for two-face corner contacts.
+export function moveCircle(body, world, dt, restitution = 0) {
+  const steps = Math.max(1, Math.ceil(Math.hypot(body.vx, body.vy) * dt / Math.min(16, body.radius)));
+  let impactSpeed = 0, scrapeIntensity = 0;
+  for (let i = 0; i < steps; i++) {
+    body.x += body.vx * dt / steps;
+    body.y += body.vy * dt / steps;
+    for (let j = 0; j < 6; j++) {
+      const hit = world.sampleCollision(body.x, body.y, body.radius);
+      if (!hit.collided) break;
+      body.x += hit.nx * (hit.penetration + 0.001);
+      body.y += hit.ny * (hit.penetration + 0.001);
+      const normal = body.vx * hit.nx + body.vy * hit.ny;
+      if (normal < 0) {
+        impactSpeed = Math.max(impactSpeed, -normal);
+        body.vx -= (1 + restitution) * normal * hit.nx;
+        body.vy -= (1 + restitution) * normal * hit.ny;
+      }
+      scrapeIntensity = Math.max(scrapeIntensity, Math.min(1, Math.abs(body.vx * hit.ny - body.vy * hit.nx) / 100));
+    }
+  }
+  return { impactSpeed, scrapeIntensity };
+}
+
+export function stepSubmarinePhysics(sub, world, input, stats, env, dt) {
+  const mx = input.moveX ?? 0, my = input.moveY ?? 0;
+  const length = Math.hypot(mx, my);
+  sub.throttle = Math.min(1, length);
+  const mass = stats.baseMass + sub.cargoMass + sub.bilgeWater * 1.6;
+  sub.totalMass = mass;
+  const target = sub.thermalTrip > 0 ? 0.08 : sub.silentRunning ? 0.2 : 1;
+  sub.thrustResponse += (target - sub.thrustResponse) * (1 - Math.exp(-7 * dt));
+  const force = stats.thrustForce * sub.powerAlloc.thrust / 60 * sub.thrustResponse * (sub.battery > 0 ? 1 : 0.12);
+  const drag = 31 + 0.43 * Math.hypot(sub.vx, sub.vy);
+  let ax = (mx / Math.max(1, length) * force - drag * sub.vx) / mass;
+  let ay = (my / Math.max(1, length) * force - drag * sub.vy + sub.bilgeWater * 115) / mass;
+  let ventHeatRate = 0, ventMaskDb = 0, inVent = false;
+  for (const vent of world.vents) {
+    const h = (vent.y - sub.y) / vent.plumeHeight;
+    const lateral = Math.abs(sub.x - vent.x) / (vent.width * (0.5 + h * 0.25));
+    if (h < 0 || h >= 1 || lateral >= 1) continue;
+    const strength = (1 - h * 0.72) * (1 - lateral * lateral);
+    inVent = true;
+    ay -= vent.force * strength;
+    ax += 52 * strength * Math.sin((env.time ?? 0) * 6 + sub.y * 0.033);
+    ventHeatRate = Math.max(ventHeatRate, vent.heatRate * strength);
+    ventMaskDb = Math.max(ventMaskDb, vent.noiseDb * 0.52 * strength);
+  }
+  sub.vx += ax * dt;
+  sub.vy += ay * dt;
+  const contact = moveCircle(sub, world, dt, 0.07);
+  sub.scrapeIntensity = clamp(contact.scrapeIntensity, 0, 1);
+  return { ...contact, inVent, ventHeatRate, ventMaskDb };
+}
