@@ -1,9 +1,14 @@
 import { clamp } from './constants.js';
+import { segmentFraction } from './terrain.js';
 
 const ECHO_LIFE = 4.8;
 export function createAcousticsState() {
   return { waves: [], echoSegments: [], echoBlips: [], bearings: [], noiseEvents: [], events: [],
-    cooldown: 0, pingSpike: 0, sequence: 0 };
+    leviathanWaves: [], noiseHistory: [], cooldown: 0, pingSpike: 0, sequence: 0 };
+}
+
+export function emitLeviathanWave(acoustics, x, y) {
+  acoustics.leviathanWaves.push({ id: ++acoustics.sequence, x, y, radius: 18, maxRadius: 720, alpha: 1 });
 }
 
 export function emitNoiseEvent(acoustics, event) {
@@ -21,10 +26,13 @@ export function triggerSonarPing(acoustics, sub, stats, world) {
     if (distance <= range) contacts.push({ object, kind, distance });
   }
   for (const s of world.getSegmentsInBounds(x - range, y - range, x + range, y + range)) {
-    add(s, 'terrain', clamp(x, s.x1, s.x2) - x, clamp(y, s.y1, s.y2) - y);
+    const t = segmentFraction(s, x, y);
+    add(s, 'terrain', s.x1 + t * (s.x2 - s.x1) - x, s.y1 + t * (s.y2 - s.y1) - y);
   }
   for (const node of world.nodes) if (!node.harvested) add(node, node.kind, node.x - x, node.y - y);
   for (const wreck of world.wrecks) add(wreck, 'wreck', wreck.x - x, wreck.y - y);
+  for (const v of world.vaults ?? []) if (!v.opened) add(v, 'vault', v.x - x, v.y - y);
+  for (const b of sub.activeBeacons ?? []) add(b, 'beacon', b.x - x, b.y - y);
   contacts.sort((a, b) => a.distance - b.distance);
   acoustics.waves.push({ id: ++acoustics.sequence, x, y, range, radius: 0, contacts, cursor: 0, heard: new Set() });
   acoustics.cooldown = stats.sonarCooldown / gain;
@@ -47,23 +55,24 @@ function decayEchoes(list, dt) {
   list.length = count;
 }
 
-function deposit(ac, object, kind, distance, hostile) {
+function deposit(ac, sub, object, kind, distance, hostile) {
   const fade = { remaining: ECHO_LIFE, alpha: 1 };
   if (kind === 'terrain') {
     ac.echoSegments.push({ ...object, ...fade });
   } else {
     ac.echoBlips.push({ id: object.id, x: object.x, y: object.y, kind, isHostile: hostile, ...fade });
-    ac.events.push({ type: 'SONAR_ECHO_RETURN', distance, kind, isHostile: hostile });
+    ac.events.push({ type: 'SONAR_ECHO_RETURN', distance, kind, isHostile: hostile,
+      bearing: Math.atan2(object.y - sub.y, object.x - sub.x) });
   }
 }
 
-function sweep(ac, creatures, stats, dt) {
+function sweep(ac, sub, creatures, stats, dt) {
   for (const wave of ac.waves) {
     const previous = wave.radius;
     wave.radius = Math.min(wave.range, previous + 560 * dt);
     while (wave.cursor < wave.contacts.length && wave.contacts[wave.cursor].distance <= wave.radius) {
       const c = wave.contacts[wave.cursor++];
-      if (!c.object.harvested) deposit(ac, c.object, c.kind, c.distance, false);
+      if (!c.object.harvested && !c.object.opened) deposit(ac, sub, c.object, c.kind, c.distance, false);
     }
     for (const c of creatures) {
       if (wave.heard.has(c.id)) continue;
@@ -72,7 +81,7 @@ function sweep(ac, creatures, stats, dt) {
       wave.heard.add(c.id);
       if (c.type === 'MIMIC' && stats.detectMimics) c.mimicDetected = true;
       const masked = c.state === 'disguised' && !c.mimicDetected;
-      deposit(ac, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY');
+      deposit(ac, sub, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY');
     }
   }
   ac.waves = ac.waves.filter(w => w.radius < w.range);
@@ -88,10 +97,12 @@ function listen(sub, world, creatures, decoys) {
   function source(obj, range, kind, label) {
     const dx = obj.x - sub.x, dy = obj.y - sub.y, distance = Math.hypot(dx, dy);
     const reach = range * (sub.silentRunning ? 1.5 : 1);
-    if (distance < reach) bearings.push({ angle: Math.atan2(dy, dx), strength: 1 - distance / reach, kind, distance, label });
+    if (distance <= reach) bearings.push({ angle: Math.atan2(dy, dx), strength: 1 - distance / reach, kind, distance, label });
   }
   for (const vent of world.vents) source(vent, 580, 'vent', 'Thermal vent');
   for (const n of world.nodes) if (n.kind === 'relic' && !n.harvested) source(n, 360, 'relic', n.name);
+  for (const n of world.nodes) if (n.kind === 'choir_heart' && !n.harvested) source(n, 900, 'choir', 'Abyssal Choir');
+  for (const b of sub.activeBeacons ?? []) source(b, 1400, 'beacon', 'Relay buoy');
   for (const c of creatures) {
     if (c.type === 'JELLY') continue;
     if (c.state === 'disguised') source(c, 175, 'harmonic', 'Irregular harmonic');
@@ -105,11 +116,17 @@ function listen(sub, world, creatures, decoys) {
 export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt) {
   decayEchoes(ac.echoSegments, dt);
   decayEchoes(ac.echoBlips, dt);
-  sweep(ac, creatures, stats, dt);
+  sweep(ac, sub, creatures, stats, dt);
+  ac.leviathanWaves = ac.leviathanWaves.filter(wave => {
+    wave.radius += 480 * dt;
+    wave.alpha = clamp(1 - wave.radius / wave.maxRadius, 0, 1);
+    return wave.radius < wave.maxRadius;
+  });
   const propulsion = sub.throttle * (12 + 40 * Math.min(1, sub.powerAlloc.thrust / 60)) * stats.noiseMult;
   const machinery = 5 + propulsion + sub.totalLoad * 0.045 + (sub.lightActive ? 6 : 0)
     + (sub.cutterActive ? stats.cutterNoise : 0) + (sub.pumpActive ? 12 : 0);
   let db = sub.silentRunning ? 4 + Math.min(4, machinery * 0.045) : machinery;
+  if (sub.cuttingVault) db = Math.max(db, 88);
   if (sub.scrapeIntensity > 0.01 || env.impactSpeed > 32) {
     db = Math.max(db, 65 + 30 * Math.min(1, Math.max(sub.scrapeIntensity, (env.impactSpeed ?? 0) / 160)));
   }
@@ -117,6 +134,9 @@ export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt)
   sub.noiseDb = sub.continuousNoiseDb;
   if (ac.pingSpike > 0) sub.noiseDb = Math.max(sub.noiseDb, 118 - (env.ventMaskDb ?? 0));
   ac.bearings = listen(sub, world, creatures, decoys);
+  ac.noiseHistory.push({ db: sub.noiseDb, spike: ac.pingSpike > 0 ? 1 : 0,
+    predator: ac.bearings.some(b => b.kind === 'leviathan_ping') ? 1 : 0 });
+  if (ac.noiseHistory.length > 64) ac.noiseHistory.shift();
   ac.cooldown = Math.max(0, ac.cooldown - dt);
   ac.pingSpike = Math.max(0, ac.pingSpike - dt);
   for (const source of ac.noiseEvents) source.remaining -= dt;

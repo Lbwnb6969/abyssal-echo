@@ -37,7 +37,7 @@ export const UPGRADE_DEFS = {
   reactor: system('reactor', 'Fission Core & Vanes', 'CORE', [0, 230, 490, 940],
     { maxBattery: [100, 135, 175, 220], maxPowerBudget: [100, 120, 140, 165], coolingRate: [2.6, 3.4, 4.4, 5.8] }),
   bay: system('bay', 'Cargo Bay & Decoy Tubes', 'BAY', [0, 220, 510, 960],
-    { cargoCapacity: [5, 8, 12, 16], maxDecoys: [3, 5, 7, 10], pumpRate: [5, 7.5, 10, 14] }),
+    { cargoCapacity: [5, 8, 12, 16], maxDecoys: [3, 5, 7, 10], pumpRate: [5, 7.5, 10, 14], ballastCharges: [1, 1, 2, 2] }),
 };
 export const DEFAULT_UPGRADES = Object.freeze(Object.fromEntries(Object.keys(UPGRADE_DEFS).map(id => [id, 1])));
 export function getUpgradeStats(upgrades = {}) {
@@ -59,6 +59,32 @@ export const SALVAGE_TYPES = [
   ['abyssal_heart', 'Abyssal Heart', '深渊之心', 260, 11, 16, '#cf91ff', 1200, 1630, 3.0],
 ].map(([id, name, zhName, value, mass, radius, color, minDepth, maxDepth, mineTime]) =>
   ({ id, name, zhName, value, mass, radius, color, minDepth, maxDepth, mineTime }));
+
+export const CHOIR_HEART_DEF = {
+  id: 'choir_heart', kind: 'choir_heart', name: 'Abyssal Choir Heart', zhName: '深渊圣咏核心',
+  value: 900, mass: 14, radius: 20, color: '#ffdf7a', mineTime: 4, minDepth: 1480, maxDepth: 1620,
+};
+
+export const BOUNTY_DEFS = [
+  ['first_haul', 'First Haul', '打捞初成', '带回价值至少 100 CR 的货物。', 'Extract with cargo worth at least 100 CR.', 90],
+  ['thermal_diver', 'Thermal Diver', '热泉潜航', '抵达 420 米深处并返航。', 'Reach 420 m and extract.', 160],
+  ['vault_breacher', 'Vault Breacher', '破壁者', '切开至少一座密封舱门并返航。', 'Breach a sealed vault and extract.', 180],
+  ['ghost_pilot', 'Ghost Pilot', '静默幽灵', '抵达 300 米并返航，全程未触发生物警报。', 'Reach 300 m and extract without triggering a creature alert.', 220],
+  ['relic_hunter', 'Relic Hunter', '深海寻遗', '带回至少一件遗物。', 'Extract with a relic.', 240],
+  ['abyssal_choir', 'Choir Master', '圣咏加冕', '带回深渊圣咏核心。', 'Extract with the Abyssal Choir Heart.', 600],
+].map(([id, name, zhName, descZh, descEn, reward]) => ({ id, name, zhName, descZh, descEn, reward }));
+
+export function evaluateBounties(summary) {
+  if (summary?.outcome !== 'EXTRACTED') return [];
+  const earned = [];
+  if (summary.creditsEarned >= 100) earned.push('first_haul');
+  if (summary.maxDepth >= 420) earned.push('thermal_diver');
+  if (summary.vaultsBreached >= 1) earned.push('vault_breacher');
+  if (summary.maxDepth >= 300 && summary.alertsTriggered === 0) earned.push('ghost_pilot');
+  if (summary.relicsFound?.length >= 1) earned.push('relic_hunter');
+  if (summary.choirHeartExtracted === true) earned.push('abyssal_choir');
+  return earned;
+}
 
 export const RELIC_DEFS = [
   ['brass_astrolabe', 'Brass Astrolabe', '黄铜星盘', 240, 5, 350, 640, '#e4b760', 147],

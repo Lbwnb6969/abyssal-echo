@@ -2,9 +2,11 @@ import { FIXED_DT, DEFAULT_UPGRADES, clamp, createRng, getUpgradeStats, getStrat
 import { generateWorld } from './world.js';
 import { stepSubmarinePhysics } from './physics.js';
 import { computeFloodlightPolygon } from './lighting.js';
-import { createAcousticsState, stepAcoustics, triggerSonarPing } from './acoustics.js';
+import { createAcousticsState, emitNoiseEvent, stepAcoustics, triggerSonarPing } from './acoustics.js';
 import { createSubmarineState, stepSubsystems, insideDock, launchFlare, detectLoss } from './subsystems.js';
 import { spawnEcology, stepEcology } from './ecology.js';
+
+const EMP_STUN = { EEL_SWARM: 4.5, STALKER: 3.8, MIMIC: 3.8, LEVIATHAN: 2.2 };
 
 export class AbyssSimulation {
   constructor({ seed = 0, upgrades = DEFAULT_UPGRADES, hull, decoys, mode = 'standard' } = {}) {
@@ -21,6 +23,7 @@ export class AbyssSimulation {
     this.camera = { x: this.sub.x, y: this.sub.y, shake: 0, shakeX: 0, shakeY: 0 };
     this.rng = createRng(String(seed) + '/particles');
     this.particles = [];
+    this.effectSeq = 0;
     this.pending = [];
     this.commands = [];
     this.telemetry = [];
@@ -40,7 +43,7 @@ export class AbyssSimulation {
     if (Number.isFinite(input.aimAngle)) this.input.aimAngle = input.aimAngle;
     if ('firingCutter' in input) this.input.firingCutter = !!input.firingCutter;
     for (const [channel, value] of Object.entries(input.powerAlloc ?? {})) this.setPowerAllocation(channel, value);
-    for (const cmd of ['toggleSilent', 'toggleLight', 'togglePump', 'wantPing', 'wantDecoy']) {
+    for (const cmd of ['toggleSilent', 'toggleLight', 'togglePump', 'wantPing', 'wantDecoy', 'wantEmp', 'wantBallast', 'wantBeacon']) {
       if (input[cmd]) this.commands.push({ cmd, angle: this.input.aimAngle });
     }
   }
@@ -51,6 +54,50 @@ export class AbyssSimulation {
 
   launchDecoy(angle = this.input.aimAngle) {
     return this.status === 'ACTIVE' && launchFlare(this.sub, Number.isFinite(angle) ? angle : this.sub.aimAngle, this.pending);
+  }
+
+  triggerEmp() {
+    const sub = this.sub;
+    if (this.status !== 'ACTIVE' || sub.destroyed || sub.empCooldown > 0 || sub.thermalTrip > 0 || sub.battery < 20) return false;
+    const { x, y } = sub, radius = 230;
+    sub.battery -= 20;
+    sub.heat = Math.min(112, sub.heat + 24);
+    sub.empCooldown = 8;
+    sub.empWaves.push({ id: ++this.effectSeq, x, y, radius: 0, maxRadius: radius, age: 0, maxAge: 0.55 });
+    emitNoiseEvent(this.acoustics, { x, y, db: 122, kind: 'emp', remaining: 0.5 });
+    this.pending.push({ type: 'EMP_BLAST', x, y, radius });
+    this.camera.shake = Math.min(8, this.camera.shake + 4);
+    for (const c of this.creatures) {
+      if (!EMP_STUN[c.type] || Math.hypot(c.x - x, c.y - y) > radius) continue;
+      c.stunTimer = EMP_STUN[c.type];
+      c.state = 'cooldown';
+      c.target = null;
+      c.timer = c.memory = c.clickTime = c.tremor = 0;
+    }
+    return true;
+  }
+
+  triggerBallastBlow() {
+    const sub = this.sub;
+    if (this.status !== 'ACTIVE' || sub.destroyed || sub.ballastCharges <= 0) return false;
+    const { x, y } = sub;
+    sub.ballastCharges--;
+    sub.bilgeWater = 0;
+    sub.ballastBoostTimer = 2.4;
+    emitNoiseEvent(this.acoustics, { x, y, db: 126, kind: 'ballast', remaining: 0.5 });
+    this.pending.push({ type: 'BALLAST_BLOW', x, y });
+    this.camera.shake = Math.min(8, this.camera.shake + 5);
+    return true;
+  }
+
+  dropBeacon() {
+    const sub = this.sub;
+    if (this.status !== 'ACTIVE' || sub.destroyed || sub.beacons <= 0) return false;
+    const { x, y } = sub;
+    sub.beacons--;
+    sub.activeBeacons.push({ id: 'beacon-' + (++this.effectSeq), x, y, age: 0 });
+    this.pending.push({ type: 'BEACON_DROPPED', x, y });
+    return true;
   }
 
   switchSystem(key) {
@@ -88,6 +135,7 @@ export class AbyssSimulation {
     cam.shake *= Math.exp(-6 * dt);
     for (const e of events) {
       if (e.type === 'HULL_IMPACT') cam.shake += e.intensity * 5;
+      if (e.type === 'VAULT_BREACHED') cam.shake += 4;
       if (e.type === 'HULL_CREAK') cam.shake += Math.min(2, e.stressRatio);
       if (e.type === 'LEVIATHAN_ROAR') cam.shake += 3 * Math.max(0, 1 - e.distance / 1200);
     }
@@ -108,6 +156,10 @@ export class AbyssSimulation {
     };
     if (this.ticks % 3 === 0) add('marineSnow', cam.x + (this.rng() - 0.5) * 900, cam.y + (this.rng() - 0.5) * 680, 3, 8, 4 + this.rng() * 2);
     if (sub.throttle > 0 && this.ticks % 5 === 0) add('bubbles', sub.x, sub.y, -sub.vx * 0.12, -35, 1.6);
+    if (sub.ballastBoostTimer > 0) {
+      for (let i = 0; i < 3; i++) add('bubbles', sub.x + (this.rng() - 0.5) * 36, sub.y + 12,
+        (this.rng() - 0.5) * 75, Math.min(0, sub.vy) - 95 - this.rng() * 85, 0.55 + this.rng() * 0.35);
+    }
     if (sub.cutterSparks && this.ticks % 2 === 0) add('sparks', sub.cutterTarget.x, sub.cutterTarget.y, (this.rng() - 0.5) * 80, -18, 0.35);
     if (this.ticks % 3 === 0) for (const b of sub.breaches) add('waterJets', sub.x + b.x, sub.y + b.y, b.x * 1.5, b.y - 20, 0.6);
     if (this.ticks % 4 === 0) for (const v of this.world.vents) {
@@ -119,6 +171,9 @@ export class AbyssSimulation {
     for (const { cmd, angle } of this.commands) {
       if (cmd === 'wantPing') this.triggerPing();
       if (cmd === 'wantDecoy') this.launchDecoy(angle);
+      if (cmd === 'wantEmp') this.triggerEmp();
+      if (cmd === 'wantBallast') this.triggerBallastBlow();
+      if (cmd === 'wantBeacon') this.dropBeacon();
       if (cmd === 'toggleSilent') this.toggleSilentRunning();
       if (cmd === 'toggleLight') this.toggleFloodlight();
       if (cmd === 'togglePump') this.toggleBilgePump();
@@ -136,6 +191,7 @@ export class AbyssSimulation {
     stepAcoustics(ac, sub, this.world, this.creatures, sub.activeDecoys, this.stats, env, dt);
     events.push(...ac.events.splice(0));
     if (!sub.destroyed) stepEcology(this.creatures, this.world, sub, this.lightState, ac, sub.activeDecoys, this.stats, dt, events);
+    for (const e of events) if (e.type === 'CREATURE_ALERT') sub.alertsTriggered++;
     detectLoss(sub, events);
     this.maxDepth = Math.max(this.maxDepth, sub.depthMeters);
     if (this.ticks % 120 === 0) this.recordTelemetry();
@@ -167,9 +223,11 @@ export class AbyssSimulation {
 
   getDiveSummary() {
     const sub = this.sub, recovered = this.status === 'EXTRACTED';
+    sub.choirHeartExtracted = recovered && sub.cargo.some(n => n.kind === 'choir_heart' || n.typeId === 'choir_heart');
     return structuredClone({ outcome: this.status, seed: this.seed, mode: this.mode, maxDepth: this.maxDepth,
       durationSec: this.time, cargo: sub.cargo, cargoCount: sub.cargo.length, hullRemaining: sub.hull,
       decoysUsed: sub.decoysUsed, causeOfLoss: sub.causeOfLoss, telemetrySamples: this.telemetry,
+      vaultsBreached: sub.vaultsBreached, alertsTriggered: sub.alertsTriggered, choirHeartExtracted: sub.choirHeartExtracted,
       creditsEarned: recovered ? sub.cargo.reduce((sum, n) => sum + n.value, 0) : 0,
       relicsFound: recovered ? sub.cargo.filter(n => n.kind === 'relic').map(n => n.typeId) : [] });
   }
@@ -182,6 +240,8 @@ export class AbyssSimulation {
       sonarWaves: ac.waves.map(({ id, x, y, range, radius }) => ({ id, x, y, range, radius })),
       echoes: { echoSegments: ac.echoSegments, echoBlips: ac.echoBlips }, bearings: ac.bearings, sonarCooldown: ac.cooldown,
       creatures: this.creatures, decoys: sub.activeDecoys, nodes: this.world.nodes, vents: this.world.vents,
+      vaults: this.world.vaults, currents: this.world.currents, beacons: sub.activeBeacons, empWaves: sub.empWaves,
+      leviathanWaves: ac.leviathanWaves, reelingLoot: sub.reelingLoot, noiseHistory: ac.noiseHistory,
       wrecks: this.world.wrecks, flora: this.world.flora, particles: this.particles, telemetry: this.telemetry, status: this.status });
   }
 }

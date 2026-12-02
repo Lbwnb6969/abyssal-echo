@@ -1,4 +1,7 @@
-import { WORLD_WIDTH as width, WORLD_HEIGHT as height, PX_PER_METER, SALVAGE_TYPES, RELIC_DEFS, clamp, createRng } from './constants.js';
+import { WORLD_WIDTH as width, WORLD_HEIGHT as height, PX_PER_METER, CHOIR_HEART_DEF, SALVAGE_TYPES, RELIC_DEFS, clamp, createRng } from './constants.js';
+
+import { contourField, smoothField } from './terrain.js';
+import { hasLineOfSight } from './lighting.js';
 
 const cellSize = 40;
 const cols = Math.ceil(width / cellSize);
@@ -36,6 +39,7 @@ function carveTerrain(rng) {
   }
   // Corridors meet the shaft before flaring into side vaults. A rock rib in
   // the outer half of larger vaults divides the horizontal route into two.
+  let deepestChamber;
   for (let y = 440; y < height - 490; y += 290 + rng() * 240) {
     const x = centers[Math.floor(y / cellSize)];
     const side = rng() < 0.5 ? -1 : 1;
@@ -46,16 +50,18 @@ function carveTerrain(rng) {
       ellipse(x + side * reach * t, y + rise * t + 65 * Math.sin(Math.PI * t), 77, 68, true);
     }
     const cy = y + rise;
+    deepestChamber = { x: cx, y: cy };
     ellipse(cx, cy, 186, 150, true);
     ellipse(cx, cy, 215 + rng() * 42, 178, false);
     ellipse(cx + side * 189, cy + 40, 107, 67, true);
     if (reach > 390) {
       const c = Math.floor((cx + side * 25) / cellSize);
       const r = Math.floor(cy / cellSize);
-      for (let k = -1; k <= 1; k++) {
-        protectedWater[(r + k) * cols + c] = 0;
-        pillars[(r + k) * cols + c] = 1;
-        grid[(r + k) * cols + c] = 1;
+      for (let k = -1; k <= 1; k++) for (let j = 0; j < 2; j++) {
+        const i = (r + k) * cols + c + j;
+        protectedWater[i] = 0;
+        pillars[i] = 1;
+        grid[i] = 1;
       }
     }
   }
@@ -72,75 +78,50 @@ function carveTerrain(rng) {
     }
     grid = next;
   }
-  return { grid, centers };
+  return { grid, centers, protectedWater, deepestChamber };
 }
 
-function terrainQueries(grid) {
-  const segments = [];
-  const buckets = Array.from({ length: rows }, () => []);
-  function add(x1, y1, x2, y2, nx, ny) {
-    const s = { x1, y1, x2, y2, nx, ny };
-    segments.push(s);
-    buckets[Math.min(rows - 1, Math.floor(y1 / cellSize))].push(s);
+// Use the same deterministic placement check when seating a hatch and when
+// opening it. Other hatches occupy disjoint depth bands.
+export function vaultSalvage(world, vault) {
+  const def = SALVAGE_TYPES.find(t => t.id === (vault.lootTier >= 3 ? 'abyssal_heart' : 'abyssal_crystal'));
+  const rewards = [];
+  const normal = world.sampleSignedDistance(vault.x, vault.y);
+  const facing = Math.atan2(normal.ny, normal.nx);
+  for (const reach of [36, 68, 100]) for (let i = 0; i < 16; i++) {
+    const angle = facing + i * Math.PI / 8;
+    const x = vault.x + reach * Math.cos(angle), y = vault.y + reach * Math.sin(angle);
+    if (world.sampleCollision(x, y, def.radius + 2).collided || !hasLineOfSight(world, vault.x, vault.y, x, y)) continue;
+    const overlaps = n => !n.harvested && Math.hypot(n.x - x, n.y - y) <= n.radius + def.radius;
+    if (world.nodes.some(overlaps) || rewards.some(overlaps)) continue;
+    rewards.push({ ...def, id: vault.id + '-loot-' + rewards.length, typeId: def.id, kind: 'salvage',
+      x, y, mineProgress: 0, harvested: false, isMimic: false });
+    if (rewards.length === vault.rewardCount) return rewards;
   }
-  function isSolid(x, y) {
-    return x < 0 || x >= width || y < 0 || y >= height ||
-      grid[Math.floor(y / cellSize) * cols + Math.floor(x / cellSize)] === 1;
-  }
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    if (grid[r * cols + c]) continue;
-    const x = c * cellSize, y = r * cellSize;
-    if (isSolid(x - 1, y + 1)) add(x, y, x, y + cellSize, 1, 0);
-    if (isSolid(x + cellSize, y + 1)) add(x + cellSize, y, x + cellSize, y + cellSize, -1, 0);
-    if (isSolid(x + 1, y - 1)) add(x, y, x + cellSize, y, 0, 1);
-    if (isSolid(x + 1, y + cellSize)) add(x, y + cellSize, x + cellSize, y + cellSize, 0, -1);
-  }
-  function getSegmentsInBounds(minX, minY, maxX, maxY) {
-    const result = [];
-    for (let r = Math.max(0, Math.ceil(minY / cellSize) - 1); r <= Math.min(rows - 1, Math.floor(maxY / cellSize)); r++) {
-      for (const s of buckets[r]) if (s.x2 >= minX && s.x1 <= maxX && s.y2 >= minY && s.y1 <= maxY) result.push(s);
-    }
-    return result;
-  }
-  function nearest(x, y, candidates) {
-    let square = Infinity, wall, dx, dy;
-    for (const s of candidates) {
-      const vx = x - clamp(x, s.x1, s.x2), vy = y - clamp(y, s.y1, s.y2);
-      const d = vx * vx + vy * vy;
-      if (d < square) { square = d; wall = s; dx = vx; dy = vy; }
-    }
-    if (!wall) return null;
-    const sign = isSolid(x, y) ? -1 : 1;
-    const distance = sign * Math.sqrt(square);
-    return { distance, nx: distance ? dx / distance : wall.nx, ny: distance ? dy / distance : wall.ny };
-  }
-  function sampleSignedDistance(x, y) {
-    for (let reach = cellSize; ; reach *= 2) {
-      const contact = nearest(x, y, getSegmentsInBounds(x - reach, y - reach, x + reach, y + reach));
-      if (contact && Math.abs(contact.distance) <= reach) return contact;
-    }
-  }
-  function sampleCollision(x, y, radius) {
-    const solid = isSolid(x, y);
-    const result = solid ? sampleSignedDistance(x, y) :
-      nearest(x, y, getSegmentsInBounds(x - radius, y - radius, x + radius, y + radius));
-    if (result && result.distance < radius) return { collided: true, nx: result.nx, ny: result.ny, penetration: radius - result.distance };
-    return { collided: false, nx: 0, ny: 0, penetration: 0 };
-  }
-  return { segments, isSolid, getSegmentsInBounds, sampleSignedDistance, sampleCollision };
+  return rewards;
 }
 
 export function generateWorld(seed = 0) {
   const rng = createRng(seed);
-  const { grid, centers } = carveTerrain(rng);
-  const terrain = terrainQueries(grid);
+  const { grid, centers, protectedWater, deepestChamber } = carveTerrain(rng);
+  const field = smoothField(grid, protectedWater, cols, rows, createRng(String(seed) + '/rock'));
+  const terrain = contourField(field, cols, rows, cellSize, width, height);
   const { segments, sampleCollision } = terrain;
   const nodes = [], vents = [], wrecks = [], flora = [];
   const faces = segments.filter(s => s.y1 > 100 && s.y1 < height - 80);
-  const floors = faces.filter(s => s.ny === -1);
+  const floors = faces.filter(s => s.ny < -0.7);
+  const ventSeats = new Map();
   const ventFloors = floors.filter(s => {
     const x = (s.x1 + s.x2) / 2;
-    return [24, 55, 85, 115].every(rise => !sampleCollision(x, s.y1 - rise, 22).collided);
+    // At this x the bilinear field is linear in y within the cell.
+    const top = Math.floor((s.y1 + s.y2) / (2 * cellSize)) * cellSize;
+    const a = terrain.sampleField(x, top), b = terrain.sampleField(x, top + cellSize);
+    if (a >= 0 || b <= 0) return false;
+    const y = top - cellSize * a / (b - a);
+    if (terrain.isSolid(x, y - 1) || !terrain.isSolid(x, y + 1)) return false;
+    if ([24, 55, 85, 115].some(rise => sampleCollision(x, y - rise, 22).collided)) return false;
+    ventSeats.set(s, { x, y });
+    return true;
   });
   const used = new Set();
   const nodeRows = Array.from({ length: rows }, () => []);
@@ -172,27 +153,53 @@ export function generateWorld(seed = 0) {
   const ventCount = 14 + Math.floor(rng() * 9);
   for (let i = 0; i < ventCount; i++) {
     const band = i % 3;
-    const { x, y } = anchor(ventFloors, [350, 750, 1200][band], [750, 1200, 1625][band]);
+    const { s } = anchor(ventFloors, [350, 750, 1200][band], [750, 1200, 1625][band]);
+    const { x, y } = ventSeats.get(s);
     const targetHeight = 135 + rng() * 115;
     let ceiling = cellSize;
     while (ceiling < targetHeight && !terrain.isSolid(x, y - ceiling)) ceiling += cellSize;
-    vents.push({ id: 'vent-' + i, x, y: y + 1, width: 75 + rng() * 45, plumeHeight: Math.min(ceiling, targetHeight),
+    vents.push({ id: 'vent-' + i, x, y, width: 75 + rng() * 45, plumeHeight: Math.min(ceiling, targetHeight),
       force: 430 + rng() * 170, heatRate: 12 + rng() * 6, noiseDb: 78 + rng() * 11 });
   }
-  function place(def, kind, min = def.minDepth, max = def.maxDepth) {
+  function place(def, kind, min = def.minDepth, max = def.maxDepth, pool = faces) {
     const radius = def.radius ?? 12;
-    const { x, y } = anchor(faces, min, max, radius + 2, kind === 'relic' || def.value >= 150);
-    nodes.push({ ...def, id: kind + '-' + nodes.length, typeId: def.id, kind, x, y, radius,
+    const { x, y } = anchor(pool, min, max, radius + 2, kind === 'relic' || def.value >= 150);
+    nodes.push({ ...def, id: kind === 'choir_heart' ? 'choir-heart-0' : kind + '-' + nodes.length, typeId: def.id, kind, x, y, radius,
       mineTime: def.mineTime ?? 2.8, mineProgress: 0, harvested: false, isMimic: false });
     nodeRows[Math.floor(y / cellSize)].push(nodes.at(-1));
   }
-  const count = 55 + Math.floor(rng() * 21);
+  const count = 55 + Math.floor(rng() * 20);
   for (let i = 0; i < count; i++) {
     const def = SALVAGE_TYPES[i % SALVAGE_TYPES.length];
-    if (i < 3) place(def, 'salvage', def.minDepth, 65);
+    if (i < 3) place(def, 'salvage', def.minDepth, 35);
     else place(def, 'salvage');
   }
   for (const def of RELIC_DEFS) place(def, 'relic');
+  const chamberFaces = faces.filter(s => Math.hypot((s.x1 + s.x2)/2 - deepestChamber.x, (s.y1 + s.y2)/2 - deepestChamber.y) < 320);
+  place(CHOIR_HEART_DEF, 'choir_heart', 1480, 1620, chamberFaces);
+  const vaults = [], currents = [];
+  for (let i = 0; i < 8; i++) {
+    const min = 70 + 190 * i;
+    const vault = { id: 'vault-' + i, radius: 22, cutProgress: 0, cutTime: 3.2, opened: false,
+      lootTier: 1 + Math.floor(i / 2), rewardCount: 2 + Math.floor(rng() * 2) };
+    do {
+      const point = anchor(faces, min, min + 175, 24, true);
+      vault.x = point.x;
+      vault.y = point.y;
+    } while (vaultSalvage({ ...terrain, cols, rows, cellSize, nodes }, vault).length < vault.rewardCount);
+    vaults.push(vault);
+    nodeRows[Math.floor(vault.y / cellSize)].push(vault);
+  }
+  for (let i = 0; i < 12; i++) {
+    const y = (90 + i * 130 + rng() * 55) * PX_PER_METER;
+    const x = centers[Math.floor(y / cellSize)];
+    const clearance = terrain.sampleSignedDistance(x, y).distance;
+    const halfWidth = Math.min(85, clearance * 0.5), halfHeight = Math.min(160, clearance * 0.8);
+    const angle = rng() * 2 * Math.PI, strength = 48 + rng() * 40;
+    // Center-based bounds. The whole rectangle lies in the clear shaft disk.
+    currents.push({ id: 'current-' + i, x, y, width: 2 * halfWidth, height: 2 * halfHeight,
+      vx: Math.cos(angle) * strength, vy: Math.sin(angle) * strength, strength });
+  }
   const wreckCount = 10 + Math.floor(rng() * 5);
   for (let i = 0; i < wreckCount; i++) {
     const { x, y } = anchor(floors, 30, 1620);
@@ -201,7 +208,7 @@ export function generateWorld(seed = 0) {
   for (let i = 0; i < 170; i++) {
     const s = faces[Math.floor(rng() * faces.length)];
     flora.push({ x: (s.x1 + s.x2) / 2, y: (s.y1 + s.y2) / 2, nx: s.nx, ny: s.ny,
-      kind: s.ny === -1 ? 'kelp' : 'coral', scale: 0.4 + rng(), phase: rng() * Math.PI * 2 });
+      kind: s.ny < -0.7 ? 'kelp' : 'coral', scale: 0.4 + rng(), phase: rng() * Math.PI * 2 });
   }
-  return { seed, width, height, cellSize, cols, rows, grid, ...terrain, vents, nodes, wrecks, flora, spawnPoint: { x: 1200, y: 120 } };
+  return { seed, width, height, cellSize, cols, rows, grid, ...terrain, currents, vaults, vents, nodes, wrecks, flora, spawnPoint: { x: 1200, y: 120 } };
 }

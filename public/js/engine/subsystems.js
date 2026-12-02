@@ -1,6 +1,8 @@
 import { DOCK_ZONE, PX_PER_METER, clamp, getUpgradeStats } from './constants.js';
 import { hasLineOfSight } from './lighting.js';
 import { moveCircle } from './physics.js';
+import { vaultSalvage } from './world.js';
+import { emitNoiseEvent } from './acoustics.js';
 
 export function createSubmarineState(upgrades = {}, overrides = {}) {
   const stats = getUpgradeStats(upgrades);
@@ -9,6 +11,10 @@ export function createSubmarineState(upgrades = {}, overrides = {}) {
     hull: stats.maxHull, oxygen: 100, battery: stats.maxBattery, heat: 24, thermalTrip: 0,
     cargo: [], cargoMass: 0, totalMass: stats.baseMass, breaches: [], bilgeWater: 0,
     decoys: stats.maxDecoys, decoysUsed: 0, activeDecoys: [],
+    ballastCharges: stats.ballastCharges, ballastBoostTimer: 0, empCooldown: 0, empWaves: [],
+    beacons: 3, activeBeacons: [], vaultsBreached: 0, alertsTriggered: 0, choirHeartExtracted: false,
+    inCurrent: false, currentVx: 0, currentVy: 0, cuttingVault: false,
+    tilt: 0, bilgeSlosh: 0, cabinPower: 1, reelingLoot: [],
     depthMeters: 12, pressureBar: 2.2, crushRatio: 12 / stats.crushDepth,
     throttle: 0, thrustResponse: 1, totalLoad: 0, powerDraw: 0, noiseDb: 5, continuousNoiseDb: 5, scrapeIntensity: 0,
     silentRunning: false, floodlightOn: true, lightActive: true, bilgePumpActive: false, pumpActive: false,
@@ -29,6 +35,9 @@ export function launchFlare(sub, angle, events) {
   sub.activeDecoys.push({ id: 'flare-' + sub.decoysUsed, x: sub.x, y: sub.y, radius: 5,
     vx: sub.vx + Math.cos(angle) * 235, vy: sub.vy + Math.sin(angle) * 235, remaining: 7.5, db: 124, color: '#ffb94c' });
   events.push({ type: 'DECOY_LAUNCHED', x: sub.x, y: sub.y });
+  sub.vx -= 5 * Math.cos(angle);
+  sub.vy -= 5 * Math.sin(angle);
+  sub.tilt = clamp(sub.tilt - 0.035 * Math.cos(angle), -0.24, 0.24);
   return true;
 }
 
@@ -78,9 +87,10 @@ function pressureHull(sub, stats, dt, events) {
   }
 }
 
-function mine(sub, world, creatures, stats, dt, events) {
+function mine(sub, world, creatures, stats, acoustics, dt, events) {
   sub.cutterTarget = null;
   sub.cutterSparks = false;
+  sub.cuttingVault = false;
   if (!sub.cutterActive) return;
   let best = stats.cutterRange;
   let target;
@@ -92,11 +102,25 @@ function mine(sub, world, creatures, stats, dt, events) {
     target = obj;
   }
   for (const node of world.nodes) if (!node.harvested) consider(node);
+  for (const vault of world.vaults ?? []) if (!vault.opened) consider(vault);
   for (const c of creatures) if (c.type === 'MIMIC' && c.state === 'disguised') consider(c);
   if (!target) return;
   sub.cutterTarget = { id: target.id, x: target.x, y: target.y };
   sub.cutterSparks = true;
   if (target.type === 'MIMIC') { target.cut = true; return; }
+  if (target.cutTime !== undefined) {
+    sub.cuttingVault = true;
+    target.cutProgress += dt * stats.cutterRate / target.cutTime;
+    if (target.cutProgress >= 1 - 1e-12) {
+      target.cutProgress = 1;
+      target.opened = true;
+      sub.vaultsBreached++;
+      world.nodes.push(...vaultSalvage(world, target));
+      events.push({ type: 'VAULT_BREACHED', id: target.id, x: target.x, y: target.y });
+      emitNoiseEvent(acoustics, { x: target.x, y: target.y, db: 120, kind: 'vault_breach', remaining: 0.5 });
+    }
+    return;
+  }
   if (sub.cargo.length >= stats.cargoCapacity) return;
   target.mineProgress = Math.min(1, target.mineProgress + dt * stats.cutterRate * (0.925 + sub.powerAlloc.pump / 200) / target.mineTime);
   if (target.mineProgress < 1) return;
@@ -104,6 +128,8 @@ function mine(sub, world, creatures, stats, dt, events) {
   const { id, typeId, kind, name, value, mass } = target;
   sub.cargo.push({ id, typeId, kind, name, value, mass });
   sub.cargoMass += mass;
+  const { x, y, color, radius } = target;
+  sub.reelingLoot.push({ id, x, y, startX: x, startY: y, color, radius, kind, age: 0, maxAge: 0.42 });
   events.push({ type: 'HARVEST_COMPLETE', node: { ...target } });
 }
 
@@ -129,11 +155,20 @@ function reactor(sub, input, stats, env, dt, events) {
     sub.lightActive = sub.cutterActive = sub.pumpActive = false;
     events.push({ type: 'THERMAL_TRIP' });
   } else sub.heat = clamp(sub.heat + heatRate * dt, 16, 112);
+  const voltage = 0.35 + 0.65 * Math.min(1, sub.battery / (stats.maxBattery * 0.18));
+  sub.cabinPower = sub.thermalTrip > 0 ? 0.15 : Math.min(voltage, sub.cabinPower + 2 * dt);
   sub.oxygen = clamp(sub.oxygen + (atDock ? 9 : -100 / 360) * dt, 0, 100);
 }
 
 export function stepSubsystems(sub, world, input, stats, env, acoustics, creatures, dt, events) {
   if (sub.destroyed) return;
+  sub.empCooldown = sub.empCooldown <= dt + 1e-12 ? 0 : sub.empCooldown - dt;
+  for (const wave of sub.empWaves) {
+    wave.age += dt;
+    wave.radius = Math.min(1, wave.age / wave.maxAge) * wave.maxRadius;
+  }
+  sub.empWaves = sub.empWaves.filter(wave => wave.age < wave.maxAge - 1e-12);
+  for (const buoy of sub.activeBeacons) buoy.age += dt;
   sub.depthMeters = Math.max(0, sub.y / PX_PER_METER);
   sub.pressureBar = 1 + sub.depthMeters / 10;
   sub.crushRatio = sub.depthMeters / stats.crushDepth;
@@ -146,7 +181,18 @@ export function stepSubsystems(sub, world, input, stats, env, acoustics, creatur
     events.push({ type: 'HULL_IMPACT', intensity, depth: sub.depthMeters });
     sub.impactClock = 0.32;
   }
-  mine(sub, world, creatures, stats, dt, events);
+  sub.reelingLoot = sub.reelingLoot.filter(item => {
+    item.age += dt;
+    if (item.age >= item.maxAge) {
+      events.push({ type: 'REEL_LOCK', kind: item.kind });
+      return false;
+    }
+    const t = (item.age / item.maxAge) ** 2;
+    item.x = item.startX + (sub.x - item.startX) * t;
+    item.y = item.startY + (sub.y - item.startY) * t;
+    return true;
+  });
+  mine(sub, world, creatures, stats, acoustics, dt, events);
   if (input.wantDecoy) launchFlare(sub, input.aimAngle ?? sub.aimAngle, events);
   for (const d of sub.activeDecoys) {
     const drag = Math.exp(-0.62 * dt);

@@ -1,9 +1,10 @@
 import { CREATURE_TYPES, clamp, createRng } from './constants.js';
-import { receivedDb } from './acoustics.js';
+import { emitLeviathanWave, emitNoiseEvent, receivedDb } from './acoustics.js';
 import { hasLineOfSight, isPointInFloodlight } from './lighting.js';
-import { moveCircle } from './physics.js';
+import { currentAt, moveCircle, ventStrengthAt } from './physics.js';
 
 const counts = { JELLY: 24, STALKER: 10, EEL_SWARM: 8, LEVIATHAN: 5, MIMIC: 6 };
+const vesselSignals = new Set(['sub', 'sonar', 'emp', 'ballast']);
 
 export function spawnEcology(world) {
   const rng = createRng(String(world.seed) + '/fauna');
@@ -26,7 +27,8 @@ export function spawnEcology(world) {
       const phase = rng() * Math.PI * 2;
       const c = { id: type + '-' + i, type, x, y, homeX: x, homeY: y, vx: 0, vy: 0, radius: def.radius,
         phase, heading: phase, state: type === 'MIMIC' ? 'disguised' : 'patrol', timer: 0, memory: 0,
-        target: null, roarTimer: 2 + rng() * 6, clickTime: 0, zapTimer: 0, mimicDetected: false };
+        target: null, roarTimer: 2 + rng() * 6, clickTime: 0, zapTimer: 0, mimicDetected: false,
+        stunTimer: 0, panicTimer: 0, tremor: 0 };
       if (type === 'JELLY' || type === 'EEL_SWARM') {
         const members = (type === 'JELLY' ? 3 : 5) + i % 3;
         c.members = Array.from({ length: members }, (_, j) => {
@@ -65,7 +67,9 @@ function loudest(c, def, sub, ac, decoys) {
   // The instrument includes the outgoing pulse. Its acoustic source stays
   // at the transmission coordinate even if the submarine changes course.
   hear(sub, ac.pingSpike > 0 ? sub.continuousNoiseDb ?? sub.noiseDb : sub.noiseDb, 'sub');
-  for (const e of ac.noiseEvents) hear(e, e.db, e.kind);
+  for (const e of ac.noiseEvents) {
+    if (e.kind !== 'fauna' || c.type === 'LEVIATHAN') hear(e, e.db, e.kind);
+  }
   for (const d of decoys) hear(d, d.db, 'decoy');
   return target;
 }
@@ -116,37 +120,107 @@ function spine(c, world, dt) {
   }
 }
 
-function hunter(c, def, sub, world, light, ac, decoys, distance, dt, events) {
-  const previousState = c.state;
-  let sensed = loudest(c, def, sub, ac, decoys);
-  if (c.type === 'STALKER' && sensed?.kind !== 'decoy' && isPointInFloodlight(world, sub, light, c.x, c.y)) {
-    sensed = { x: sub.x, y: sub.y, kind: 'sub' };
+function away(c, source) {
+  const dx = c.x - source.x, dy = c.y - source.y;
+  if (!dx && !dy) return { x: c.x + Math.cos(c.heading), y: c.y + Math.sin(c.heading) };
+  return { x: c.x + dx, y: c.y + dy };
+}
+
+function jelly(c, def, world, sub, creatures, distance, dt) {
+  const predator = creatures.find(p => (p.type === 'STALKER' || p.type === 'LEVIATHAN') &&
+    (p.state === 'lunge' || Math.hypot(p.vx, p.vy) > 55) && Math.hypot(p.x - c.x, p.y - c.y) < 165);
+  c.panicTimer = Math.max(0, c.panicTimer - dt);
+  if (predator) {
+    c.panicTimer = 2.2;
+    c.panicOrigin = { x: predator.x, y: predator.y };
   }
-  if (c.type === 'LEVIATHAN') {
+  const wake = distance < 110 && Math.hypot(sub.vx, sub.vy) > 12;
+  const source = c.panicTimer ? c.panicOrigin : wake && sub;
+  const flow = currentAt(world, c.x, c.y);
+  c.vx += flow.currentVx * dt;
+  c.vy += flow.currentVy * dt;
+  for (const vent of world.vents) c.vy -= vent.force * 0.35 * ventStrengthAt(vent, c.x, c.y) * dt;
+  steer(c, world, source ? away(c, source) : patrol(c), c.panicTimer ? 115 : wake ? def.attackSpeed : def.speed, dt);
+}
+
+function advanceClicks(creatures, sub, ac, dt, events) {
+  // Resolve clicks before movement so a stalker can react on the same tick
+  // regardless of creature order or the listener's distance from the click.
+  const roars = events.filter(e => e.type === 'LEVIATHAN_ROAR');
+  for (const c of creatures) {
+    if (c.type !== 'LEVIATHAN' || c.stunTimer > 0) continue;
     c.roarTimer -= dt;
     c.clickTime = Math.max(0, c.clickTime - dt);
-    if (c.roarTimer <= 0) {
-      c.roarTimer = 7 + Math.cos(c.phase);
-      c.clickTime = 1.3;
-      if (distance <= 1200 * (sub.silentRunning ? 1.5 : 1)) {
-        events.push({ type: 'LEVIATHAN_ROAR', distance, bearing: Math.atan2(c.y - sub.y, c.x - sub.x) });
-      }
-    }
+    if (c.roarTimer > 0) continue;
+    c.roarTimer = 7 + Math.cos(c.phase);
+    c.clickTime = 1.3;
+    emitLeviathanWave(ac, c.x, c.y);
+    const distance = Math.hypot(c.x - sub.x, c.y - sub.y);
+    const roar = { type: 'LEVIATHAN_ROAR', x: c.x, y: c.y, distance, bearing: Math.atan2(c.y - sub.y, c.x - sub.x) };
+    roars.push(roar);
+    if (distance <= 1200 * (sub.silentRunning ? 1.5 : 1)) events.push(roar);
+  }
+  return roars;
+}
+
+function fleeLeviathan(c, creatures, roars, world, speed, dt) {
+  const threat = roars.find(r => Math.hypot(c.x - r.x, c.y - r.y) <= 440) ??
+    creatures.find(p => p.type === 'LEVIATHAN' && p.clickTime > 0 && !p.stunTimer && Math.hypot(c.x - p.x, c.y - p.y) <= 340);
+  if (threat) {
+    c.fleeOrigin = { x: threat.x, y: threat.y };
+    c.state = 'flee'; c.timer = 3.2; c.memory = 0; c.target = null;
+  }
+  if (c.fleeOrigin && c.state === 'flee' && c.timer > 0) {
+    steer(c, world, away(c, c.fleeOrigin), speed, dt);
+    return true;
+  }
+  c.fleeOrigin = null;
+  return false;
+}
+
+function huntJelly(c, creatures, ac) {
+  let nearest = 180, prey;
+  for (const other of creatures) {
+    if (other.type !== 'JELLY') continue;
+    const d = Math.hypot(other.x - c.x, other.y - c.y);
+    if (d <= nearest) { nearest = d; prey = other; }
+  }
+  if (!prey) return;
+  if (nearest < 34) {
+    emitNoiseEvent(ac, { x: c.x, y: c.y, db: 74, kind: 'fauna', remaining: 0.3 });
+    c.state = 'cooldown'; c.timer = 1.6;
+  } else c.target = { x: prey.x, y: prey.y, kind: 'jelly' };
+}
+
+function targetsPilot(c) {
+  return vesselSignals.has(c.target?.kind) || c.target?.kind === 'decoy';
+}
+
+function hunter(c, def, sub, world, light, ac, decoys, distance, dt, events, creatures, roars) {
+  const stalker = c.type === 'STALKER';
+  if (stalker && fleeLeviathan(c, creatures, roars, world, def.attackSpeed, dt)) return;
+  const wasAlert = targetsPilot(c);
+  let sensed = loudest(c, def, sub, ac, decoys);
+  if (stalker && sensed?.kind !== 'decoy' && isPointInFloodlight(world, sub, light, c.x, c.y)) {
+    sensed = { x: sub.x, y: sub.y, kind: 'sub' };
   }
   remember(c, sensed, c.type === 'LEVIATHAN' ? 3 : 1.5);
+  if (stalker && !c.target && c.timer <= 0) huntJelly(c, creatures, ac);
   let destination = c.target ?? patrol(c), speed = def.speed;
   if (c.state === 'cooldown' && c.timer > 0) destination = patrol(c);
   else if (!c.target) c.state = 'patrol';
-  else if (c.type === 'STALKER' && c.target.kind === 'decoy') {
+  else if (stalker && c.target.kind === 'decoy') {
     c.state = 'flee';
-    destination = { x: 2 * c.x - c.target.x, y: 2 * c.y - c.target.y };
+    destination = away(c, c.target);
     speed = def.attackSpeed * 0.8;
   } else {
     const near = Math.hypot(destination.x - c.x, destination.y - c.y) < 150;
     c.state = c.type === 'LEVIATHAN' || near ? 'lunge' : 'stalk';
     speed = c.state === 'lunge' ? def.attackSpeed : def.speed * 1.8;
   }
-  if (previousState === 'patrol' && c.target) events.push({ type: 'CREATURE_ALERT', creatureType: c.type, distance });
+  if (!wasAlert && targetsPilot(c)) {
+    events.push({ type: 'CREATURE_ALERT', creatureType: c.type, distance });
+  }
   steer(c, world, destination, speed, dt);
   if (c.segments) spine(c, world, dt);
 }
@@ -167,29 +241,42 @@ function eels(c, def, sub, world, ac, decoys, d, dt, events) {
     destination = { x: sub.x + 33 * Math.cos(c.phase * 2), y: sub.y + 33 * Math.sin(c.phase * 2) };
     sub.battery = Math.max(0, sub.battery - 2.5 * dt);
     c.zapTimer -= dt;
-    if (c.zapTimer <= 0) { events.push({ type: 'EEL_ZAP', intensity: 0.65 }); c.zapTimer = 0.8; }
+    if (c.zapTimer <= 0) {
+      events.push({ type: 'EEL_ZAP', intensity: 0.65 });
+      sub.cabinPower = Math.min(sub.cabinPower, 0.42);
+      c.zapTimer = 0.8;
+    }
   }
   steer(c, world, destination, c.target ? def.attackSpeed : def.speed, dt);
 }
 
 export function stepEcology(creatures, world, sub, lightState, ac, decoys, stats, dt, events) {
+  const roars = advanceClicks(creatures, sub, ac, dt, events);
   for (const c of creatures) {
     const def = CREATURE_TYPES[c.type];
     const d = Math.hypot(c.x - sub.x, c.y - sub.y);
     c.phase += dt;
     c.timer = Math.max(0, c.timer - dt);
     c.memory = Math.max(0, c.memory - dt);
+    if (c.stunTimer > 0) {
+      c.stunTimer = Math.max(0, c.stunTimer - dt);
+      const drag = Math.exp(-3 * dt);
+      c.vx *= drag;
+      c.vy *= drag;
+      moveCircle(c, world, dt);
+      if (c.segments) spine(c, world, dt);
+      continue;
+    }
     if (c.type === 'JELLY') {
-      const wake = d < 110 && Math.hypot(sub.vx, sub.vy) > 12;
-      const target = wake ? { x: 2 * c.x - sub.x, y: 2 * c.y - sub.y } : patrol(c);
-      steer(c, world, target, wake ? def.attackSpeed : def.speed, dt);
+      jelly(c, def, world, sub, creatures, d, dt);
     } else if (c.type === 'EEL_SWARM') {
       eels(c, def, sub, world, ac, decoys, d, dt, events);
     } else if (c.type === 'MIMIC') {
+      c.tremor = c.state === 'disguised' ? clamp(1 - d / 210, 0, 1) : 0;
       if (c.state === 'disguised') {
         if (!c.cut && (d >= def.sensoryRange || !hasLineOfSight(world, c.x, c.y, sub.x, sub.y))) continue;
         events.push({ type: 'CREATURE_ALERT', creatureType: c.type, distance: d });
-        c.state = 'lunge'; c.timer = 1.4;
+        c.state = 'lunge'; c.timer = 1.4; c.tremor = 0;
         c.target = { x: sub.x, y: sub.y, kind: 'sub' };
       }
       if (c.timer <= 0) {
@@ -197,9 +284,10 @@ export function stepEcology(creatures, world, sub, lightState, ac, decoys, stats
         if (d < def.sensoryRange) { c.state = 'lunge'; c.target = { x: sub.x, y: sub.y, kind: 'sub' }; c.timer = 1; }
       }
       steer(c, world, c.state === 'lunge' ? c.target : patrol(c), c.state === 'lunge' ? def.attackSpeed : def.speed, dt);
-    } else hunter(c, def, sub, world, lightState, ac, decoys, d, dt, events);
+    } else hunter(c, def, sub, world, lightState, ac, decoys, d, dt, events, creatures, roars);
 
-    if (c.state === 'lunge' && c.target?.kind !== 'decoy' && Math.hypot(c.x - sub.x, c.y - sub.y) <= c.radius + sub.radius && sub.hull > 0) {
+    if (c.state === 'lunge' && vesselSignals.has(c.target?.kind) &&
+        Math.hypot(c.x - sub.x, c.y - sub.y) <= c.radius + sub.radius && sub.hull > 0) {
       sub.hull = Math.max(0, sub.hull - def.damage);
       if (sub.hull === 0) sub.causeOfLoss = 'PREDATOR_ATTACK';
       events.push({ type: 'HULL_IMPACT', intensity: def.damage / 35, depth: sub.depthMeters });
