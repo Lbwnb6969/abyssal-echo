@@ -245,6 +245,9 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
           profile.totalExtracted += 1;
           profile.bestHaul = Math.max(profile.bestHaul, creditsEarned);
           profile.discoveredRelics = [...new Set([...profile.discoveredRelics, ...diveRecord.relicsFound])];
+        }
+
+        if (outcome === 'EXTRACTED' || diveRecord.causeOfLoss === 'DIVE_ABORTED') {
           profile.hull = clamp(diveRecord.hullRemaining, 1, maxHull);
           profile.decoys = clamp(maxDecoys - diveRecord.decoysUsed, 0, maxDecoys);
         } else {

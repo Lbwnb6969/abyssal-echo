@@ -220,6 +220,26 @@ test('drydock performs partial service and gives free emergency supplies after d
   assert.equal(patched.credits, 0);
 });
 
+test('aborting a dive preserves intact hull and remaining decoys while forfeiting cargo', async () => {
+  const { profile: initial } = await post('/api/profile/reset');
+  const { profile, diveRecord } = await finishDive({
+    outcome: 'DESTROYED', causeOfLoss: 'DIVE_ABORTED', maxDepth: 120, hullRemaining: initial.maxHull,
+    decoysUsed: 1, creditsEarned: 250, cargoCount: 1, relicsFound: [relicId],
+  });
+  assert.equal(profile.hull, initial.maxHull);
+  assert.equal(profile.decoys, initial.maxDecoys - 1);
+  assert.equal(profile.credits, initial.credits);
+  assert.deepEqual(profile.discoveredRelics, []);
+  assert.equal(diveRecord.outcome, 'DESTROYED');
+  assert.equal(diveRecord.causeOfLoss, 'DIVE_ABORTED');
+  assert.equal(diveRecord.creditsEarned, 0);
+  assert.deepEqual(diveRecord.relicsFound, []);
+  assert.deepEqual(await getJson('/api/profile'), { profile });
+  assert.deepEqual(await getJson('/api/dives/history'), {
+    dives: [diveRecord], records: { deepestMeters: 120, bestHaul: 0, totalDives: 1, totalExtracted: 0 },
+  });
+});
+
 test('daily data is deterministic and concurrent writes retain ranked and recent records', async () => {
   await post('/api/profile/reset');
   const daily = await getJson('/api/daily');

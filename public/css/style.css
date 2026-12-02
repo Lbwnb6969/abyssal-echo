@@ -315,9 +315,10 @@ button kbd, .scope-footer kbd {
 .haul-total small { font-family: var(--mono); }
 
 .overlay {
-  position: absolute; inset: 0; z-index: 5; display: grid; place-items: center;
+  position: absolute; inset: 0; z-index: 40; display: grid; place-items: center;
   padding: 15px; background: #050a10b0; backdrop-filter: blur(5px);
 }
+.overlay[hidden] { display: none !important; }
 .modal { padding: clamp(18px, 3.65vh, 37px); border-color: #b98c4d; box-shadow: inset 0 0 0 4px #161819, inset 0 0 0 5px #a3844c76, 0 22px 80px #000b; }
 .modal h2 { margin: 6px 0 0; font-size: clamp(26px, 3vw, 44px); line-height: 1.15; font-weight: 600; }
 .modal h2 small { font: .43em var(--mono); color: #cfa76a; }

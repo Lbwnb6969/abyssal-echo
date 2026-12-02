@@ -111,13 +111,16 @@ export class AbyssRenderer {
 
   resize() {
     const rect = this.canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    if (!rect.width || !rect.height) return false;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.width === rect.width && this.height === rect.height && this.dpr === dpr) return true;
     this.width = rect.width;
     this.height = rect.height;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = dpr;
     this.canvas.width = this.mask.width = Math.round(rect.width * this.dpr);
     this.canvas.height = this.mask.height = Math.round(rect.height * this.dpr);
     this.zoom = clamp(Math.min(rect.height / 470, rect.width / 610), 0.55, 1.5);
+    return true;
   }
 
   handleEvents(events, time) {

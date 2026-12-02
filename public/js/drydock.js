@@ -43,7 +43,7 @@ export function drawTelemetry(canvas, samples = [], maxHull) {
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const telemetry = samples.filter(p => Number.isFinite(p.t) && Number.isFinite(p.depth) && Number.isFinite(p.hull));
-  const left = 42, right = width - 36, top = 28, bottom = height - 24;
+  const left = 50, right = width - 42, top = 28, bottom = height - 24;
   const span = bottom - top;
   const duration = Math.max(1, ...telemetry.map(p => p.t));
   const deepest = Math.max(0, ...telemetry.map(p => p.depth));
@@ -76,7 +76,7 @@ export function drawTelemetry(canvas, samples = [], maxHull) {
     ctx.fillText(Math.round(hullScale * (1 - t)), right + 6, y + 3);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#789b9b';
-    ctx.fillText(durationText(duration * t), x, height - 7);
+    ctx.fillText(duration < 10 ? (duration * t).toFixed(1) + 's' : durationText(duration * t), x, height - 7);
   }
   ctx.textAlign = 'left';
   ctx.fillStyle = '#63ead4';

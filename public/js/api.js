@@ -147,16 +147,18 @@ export class AbyssApi extends EventTarget {
       hullRemaining, decoysUsed, telemetrySamples: telemetrySamples.slice(-180) };
     return this.request('dives/complete', body, store => {
       const { profile, dives } = store;
-      const extracted = outcome === 'EXTRACTED';
+      const extracted = body.outcome === 'EXTRACTED';
       const diveRecord = { ...body, id: profile.totalDives + 1, timestamp: new Date().toISOString(),
         creditsEarned: extracted ? creditsEarned : 0,
         relicsFound: extracted ? relicsFound.filter(id => relicIds.has(id)) : [] };
+      const preserveCondition = extracted || (diveRecord.outcome === 'DESTROYED' && diveRecord.causeOfLoss === 'DIVE_ABORTED');
       profile.totalDives++;
       profile.credits += diveRecord.creditsEarned;
       profile.deepestMeters = Math.max(profile.deepestMeters, maxDepth);
       profile.bestHaul = Math.max(profile.bestHaul, diveRecord.creditsEarned);
-      profile.hull = extracted ? clamp(hullRemaining, 1, profile.maxHull) : Math.ceil(profile.maxHull * safetyRatio);
-      profile.decoys = extracted ? clamp(profile.maxDecoys - decoysUsed, 0, profile.maxDecoys) : Math.max(1, Math.floor(profile.maxDecoys / 2));
+      profile.hull = preserveCondition ? clamp(diveRecord.hullRemaining, 1, profile.maxHull) : Math.ceil(profile.maxHull * safetyRatio);
+      profile.decoys = preserveCondition ? clamp(profile.maxDecoys - diveRecord.decoysUsed, 0, profile.maxDecoys)
+        : Math.max(1, Math.floor(profile.maxDecoys / 2));
       profile.discoveredRelics = [...new Set([...profile.discoveredRelics, ...diveRecord.relicsFound])];
       profile.totalExtracted = (profile.totalExtracted ?? 0) + Number(extracted);
       dives.unshift(diveRecord);

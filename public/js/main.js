@@ -104,9 +104,18 @@ async function launch(mode, profileOverride = null) {
     cockpit.reset();
     get('#dive-mode').textContent = mode === 'daily' ? '每日海沟 · ' + daily.dateKey : '自由航次 · STANDARD DIVE';
     setState('PLAYING');
-    renderer.resize();
+    void canvas.getBoundingClientRect();
+    const resized = renderer.resize();
     cockpit.update(snapshot, sim.canDock(), 0);
     renderer.render(sim, snapshot);
+    if (!resized) {
+      const launchedSim = sim;
+      requestAnimationFrame(() => {
+        if (state !== 'PLAYING' || sim !== launchedSim) return;
+        renderer.resize();
+        renderer.render(sim, snapshot);
+      });
+    }
     audio.playDockHiss();
     notice.textContent = '';
     lastTime = performance.now();
@@ -270,7 +279,9 @@ app.addEventListener('click', async event => {
   } else if (action === 'title') {
     audio.playUiClick();
     let message = '';
-    if (paused) {
+    const canLeaveWithoutLogging = paused && sim.canDock() && sim.sub.cargo.length === 0
+      && sim.maxDepth < 25 && sim.sub.decoysUsed === 0;
+    if (paused && !canLeaveWithoutLogging) {
       abortDive();
       busy = true;
       await manifestSave;
