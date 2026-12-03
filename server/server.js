@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createStorage, ValidationError } from './storage.js';
+import { createCoopManager } from './coop-rooms.js';
+import { createWebSocketServer } from './ws.js';
 
 const DEFAULT_PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_BODY_BYTES = 512 * 1024;
@@ -95,8 +97,11 @@ async function serveStatic(request, response, pathname, publicDir) {
 
 export function createAppServer({ dataFile, publicDir = DEFAULT_PUBLIC_DIR } = {}) {
   const store = createStorage({ dataFile });
+  const coop = createCoopManager({ store });
+  const wsServer = createWebSocketServer();
   const root = resolve(publicDir);
   const routes = new Map([
+    ['/api/coop/rooms', ['GET', () => ({ rooms: coop.listOpenRooms() })]],
     ['/api/health', ['GET', () => ({ ok: true })]],
     ['/api/profile', ['GET', async () => ({ profile: await store.getProfile() })]],
     ['/api/profile/reset', ['POST', async () => ({ profile: await store.resetProfile() })]],
@@ -149,7 +154,10 @@ export function createAppServer({ dataFile, publicDir = DEFAULT_PUBLIC_DIR } = {
     }
   });
 
-  return { server, store };
+  wsServer.on('connection', ws => coop.connect(ws));
+  wsServer.attach(server, '/ws');
+  server.on('close', () => { coop.close(); wsServer.close(); });
+  return { server, store, coop, wsServer };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

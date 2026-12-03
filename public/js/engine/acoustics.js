@@ -72,23 +72,27 @@ function deposit(ac, sub, object, kind, distance, hostile) {
   }
 }
 
-function sweep(ac, sub, creatures, stats, dt) {
+function sweep(ac, sub, creatures, stats, dt, receiverForWave) {
   for (const wave of ac.waves) {
+    const receiver = receiverForWave?.(wave);
+    const listener = receiver?.sub ?? sub;
+    const before = ac.events.length;
     const previous = wave.radius;
     wave.radius = Math.min(wave.range, previous + 560 * dt);
     while (wave.cursor < wave.contacts.length && wave.contacts[wave.cursor].distance <= wave.radius) {
       const c = wave.contacts[wave.cursor++];
-      if (!c.object.harvested && !c.object.opened) deposit(ac, sub, c.object, c.kind, c.distance, false);
+      if (!c.object.harvested && !c.object.opened) deposit(ac, listener, c.object, c.kind, c.distance, false);
     }
     for (const c of creatures) {
       if (wave.heard.has(c.id)) continue;
       const d = Math.hypot(c.x - wave.x, c.y - wave.y);
       if (d - c.radius > wave.radius || d + c.radius < previous) continue;
       wave.heard.add(c.id);
-      if (c.type === 'MIMIC' && stats.detectMimics) c.mimicDetected = true;
+      if (c.type === 'MIMIC' && (receiver?.stats ?? stats).detectMimics) c.mimicDetected = true;
       const masked = c.state === 'disguised' && !c.mimicDetected;
-      deposit(ac, sub, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY' && c.type !== 'SIPHONOPHORE');
+      deposit(ac, listener, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY' && c.type !== 'SIPHONOPHORE');
     }
+    if (receiver) for (let i = before; i < ac.events.length; i++) ac.events[i].pilotId = receiver.id;
   }
   ac.waves = ac.waves.filter(w => w.radius < w.range);
 }
@@ -126,15 +130,18 @@ function maskingDb(sub, ventMaskDb) {
   return (ventMaskDb ?? 0) + (sub.veilMaskDb ?? 0) + (sub.seismicMaskDb ?? 0);
 }
 
-export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt) {
+export function stepAcousticWaves(ac, sub, creatures, stats, dt, receiverForWave) {
   decayEchoes(ac.echoSegments, dt);
   decayEchoes(ac.echoBlips, dt);
-  sweep(ac, sub, creatures, stats, dt);
+  sweep(ac, sub, creatures, stats, dt, receiverForWave);
   ac.leviathanWaves = ac.leviathanWaves.filter(wave => {
     wave.radius += 480 * dt;
     wave.alpha = clamp(1 - wave.radius / wave.maxRadius, 0, 1);
     return wave.radius < wave.maxRadius;
   });
+}
+
+export function stepAcousticReceiver(ac, sub, world, creatures, decoys, stats, env, dt) {
   const propulsion = sub.throttle * (12 + 40 * Math.min(1, sub.powerAlloc.thrust / 60)) * stats.noiseMult;
   const machinery = 5 + propulsion + sub.totalLoad * 0.045 + (sub.lightActive ? 6 : 0)
     + (sub.cutterActive ? stats.cutterNoise : 0) + (sub.pumpActive ? 12 : 0);
@@ -155,6 +162,15 @@ export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt)
   if (ac.noiseHistory.length > 64) ac.noiseHistory.shift();
   ac.cooldown = Math.max(0, ac.cooldown - dt);
   ac.pingSpike = Math.max(0, ac.pingSpike - dt);
+}
+
+export function ageNoiseEvents(ac, dt) {
   for (const source of ac.noiseEvents) source.remaining -= dt;
   ac.noiseEvents = ac.noiseEvents.filter(s => s.remaining > 0);
+}
+
+export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt) {
+  stepAcousticWaves(ac, sub, creatures, stats, dt);
+  stepAcousticReceiver(ac, sub, world, creatures, decoys, stats, env, dt);
+  ageNoiseEvents(ac, dt);
 }

@@ -5,6 +5,7 @@ import { currentAt, moveCircle, ventStrengthAt } from './physics.js';
 
 const counts = { JELLY: 24, STALKER: 10, EEL_SWARM: 8, LEVIATHAN: 5, MIMIC: 6 };
 const vesselSignals = new Set(['sub', 'sonar', 'emp', 'ballast', 'jettison']);
+const veilWorlds = new WeakMap();
 
 export function spawnEcology(world) {
   const rng = createRng(String(world.seed) + '/fauna');
@@ -41,6 +42,7 @@ export function spawnEcology(world) {
       }
       if (type === 'MIMIC') Object.assign(c, { typeId: 'abyssal_crystal', isMimic: true, cut: false });
       if (type === 'SIPHONOPHORE') {
+        veilWorlds.set(c, world);
         c.agitated = c.stingClock = 0;
         const strands = 6 + Math.floor(rng() * 3);
         c.tendrils = Array.from({ length: strands }, (_, j) => ({
@@ -63,24 +65,27 @@ export function spawnEcology(world) {
   return creatures;
 }
 
-function loudest(c, def, sub, ac, decoys, world) {
+function loudest(c, def, sub, ac, decoys, world, pilots) {
   let best = def.hearingThreshold, target = null;
   const reach = world.seaState?.acousticMult ?? 1;
-  function hear(source, db, kind) {
+  function hear(source, db, kind, pilotId) {
     const distance = Math.hypot(c.x - source.x, c.y - source.y);
     if (distance > def.sensoryRange * reach) return;
     const level = receivedDb(db, distance / reach);
     if (level <= best) return;
     best = level;
     target = { x: source.x, y: source.y, kind };
+    if (pilotId !== undefined) target.pilotId = pilotId;
   }
   // The instrument includes the outgoing pulse. Its acoustic source stays
   // at the transmission coordinate even if the submarine changes course.
-  hear(sub, ac.pingSpike > 0 ? sub.continuousNoiseDb ?? sub.noiseDb : sub.noiseDb, 'sub');
+  if (pilots) {
+    for (const p of pilots) hear(p.sub, p.pingSpike > 0 ? p.sub.continuousNoiseDb : p.sub.noiseDb, 'sub', p.id);
+  } else hear(sub, ac.pingSpike > 0 ? sub.continuousNoiseDb ?? sub.noiseDb : sub.noiseDb, 'sub');
   for (const e of ac.noiseEvents) {
-    if (e.kind !== 'fauna' || c.type === 'LEVIATHAN') hear(e, e.db, e.kind);
+    if (e.kind !== 'fauna' || c.type === 'LEVIATHAN') hear(e, e.db, e.kind, e.pilotId);
   }
-  for (const d of decoys) hear(d, d.db, 'decoy');
+  for (const d of decoys) hear(d, d.db, 'decoy', d.pilotId);
   return target;
 }
 
@@ -203,16 +208,17 @@ function huntJelly(c, creatures, ac) {
 }
 
 function targetsPilot(c) {
-  return vesselSignals.has(c.target?.kind) || c.target?.kind === 'decoy';
+  return vesselSignals.has(c.target?.kind) || c.target?.kind === 'decoy' || c.target?.pilotId !== undefined;
 }
 
-function hunter(c, def, sub, world, light, ac, decoys, distance, dt, events, creatures, roars) {
+function hunter(c, def, sub, world, light, ac, decoys, distance, dt, events, creatures, roars,
+    sensed = loudest(c, def, sub, ac, decoys, world), pilotId) {
   const stalker = c.type === 'STALKER';
   if (stalker && fleeLeviathan(c, creatures, roars, world, def.attackSpeed, dt)) return;
   const wasAlert = targetsPilot(c);
-  let sensed = loudest(c, def, sub, ac, decoys, world);
   if (stalker && sensed?.kind !== 'decoy' && isPointInFloodlight(world, sub, light, c.x, c.y)) {
     sensed = { x: sub.x, y: sub.y, kind: 'sub' };
+    if (pilotId !== undefined) sensed.pilotId = pilotId;
   }
   remember(c, sensed, c.type === 'LEVIATHAN' ? 3 : 1.5);
   if (stalker && !c.target && c.timer <= 0) huntJelly(c, creatures, ac);
@@ -235,11 +241,10 @@ function hunter(c, def, sub, world, light, ac, decoys, distance, dt, events, cre
   if (c.segments) spine(c, world, dt);
 }
 
-function eels(c, def, sub, world, ac, decoys, d, dt, events) {
-  const sound = loudest(c, def, sub, ac, decoys, world);
+function eels(c, def, sub, world, ac, decoys, d, dt, events, sound = loudest(c, def, sub, ac, decoys, world), fleet = false) {
   const electric = !sub.silentRunning && sub.totalLoad > 65 && d <= def.sensoryRange;
   if (sound?.kind === 'decoy') { c.state = 'stalk'; c.target = sound; }
-  else if (sub.silentRunning || (c.state === 'latched' && !electric)) {
+  else if ((sub.silentRunning && !(fleet && sound)) || (c.state === 'latched' && !electric)) {
     c.state = 'cooldown'; c.timer = 1.2; c.target = null;
   } else if (c.state === 'cooldown' && c.timer > 0) c.target = null;
   else if (electric || sound) {
@@ -286,10 +291,94 @@ export function stepVeilContacts(creatures, world, sub, light, dt, events) {
   sub.veilMaskDb = sub.inSiphonophore ? 20 : 0;
 }
 
+export function stepVeilContactsMulti(creatures, pilots, dt, events) {
+  for (const { sub } of pilots) sub.inSiphonophore = false;
+  for (const veil of creatures) {
+    if (veil.type !== 'SIPHONOPHORE' || veil.stunTimer > 0) continue;
+    const disturbed = [];
+    for (const pilot of pilots) {
+      const { sub, lightState } = pilot;
+      const d = Math.hypot(veil.x - sub.x, veil.y - sub.y);
+      if (d >= veil.radius + sub.radius + 16) continue;
+      const speed = Math.hypot(sub.vx, sub.vy);
+      if (sub.silentRunning || (!sub.lightActive && speed < 55)) {
+        sub.inSiphonophore = sub.veilUsed = true;
+        continue;
+      }
+      const world = pilot.world ?? veilWorlds.get(veil);
+      const facing = Math.cos(Math.atan2(veil.y - sub.y, veil.x - sub.x) - lightState.aimAngle);
+      const lit = world ? isPointInFloodlight(world, sub, lightState, veil.x, veil.y)
+        : lightState.active && d <= lightState.range && facing >= Math.cos(lightState.halfAngle);
+      if (speed > 65 || (sub.lightActive && (d <= veil.radius || lit))) disturbed.push(pilot);
+    }
+    veil.agitated = clamp(veil.agitated + dt * (disturbed.length ? 1.4 : -0.9), 0, 1);
+    veil.stingClock = Math.max(0, veil.stingClock - dt);
+    if (veil.agitated <= 0.35) continue;
+    for (const { sub, id } of disturbed) {
+      if (sub.hull <= 0) continue;
+      sub.heat = Math.min(112, sub.heat + 6 * dt);
+      sub.hull = Math.max(0, sub.hull - 3.5 * dt);
+      if (!sub.hull) sub.causeOfLoss = 'PREDATOR_ATTACK';
+      if (veil.stingClock <= 1e-9) events.push({ type: 'SIPHONOPHORE_STING', pilotId: id, intensity: veil.agitated });
+    }
+    if (disturbed.length && veil.stingClock <= 1e-9) veil.stingClock = 0.75;
+  }
+  for (const { sub } of pilots) sub.veilMaskDb = sub.inSiphonophore ? 20 : 0;
+}
+
 export function stepEcology(creatures, world, sub, lightState, ac, decoys, stats, dt, events) {
   const roars = advanceClicks(creatures, sub, ac, dt, events, world.seaState?.acousticMult ?? 1);
+  stepActors(creatures, world, sub, lightState, ac, decoys, dt, events, roars);
+}
+
+function nearest(c, pilots, accepts = () => true) {
+  let best = Infinity, result;
+  for (const pilot of pilots) {
+    const d = Math.hypot(c.x - pilot.sub.x, c.y - pilot.sub.y);
+    if (d < best && accepts(pilot, d)) { result = pilot; best = d; }
+  }
+  return result;
+}
+
+function selectListener(c, def, pilots, world, sound) {
+  const owner = pilots.find(p => p.id === sound?.pilotId);
+  let target;
+  if (c.type === 'STALKER' && sound?.kind !== 'decoy') {
+    target = nearest(c, pilots, p => isPointInFloodlight(world, p.sub, p.lightState, c.x, c.y));
+  } else if (c.type === 'EEL_SWARM' && sound?.kind !== 'decoy') {
+    target = nearest(c, pilots, (p, d) => !p.sub.silentRunning && p.sub.totalLoad > 65 && d <= def.sensoryRange);
+  } else if (c.type === 'MIMIC') {
+    target = pilots.find(p => c.cut && p.sub.cutterTarget?.id === c.id) ??
+      nearest(c, pilots, (p, d) => d < def.sensoryRange && hasLineOfSight(world, c.x, c.y, p.sub.x, p.sub.y));
+  } else if (c.type === 'JELLY') {
+    target = nearest(c, pilots, (p, d) => d < 110 && Math.hypot(p.sub.vx, p.sub.vy) > 12);
+  }
+  return target ?? owner ?? nearest(c, pilots);
+}
+
+export function stepEcologyMulti(creatures, world, pilots, ac, decoys, dt, events) {
+  if (!pilots.length) return;
+  const reach = world.seaState?.acousticMult ?? 1;
+  const roars = advanceClicks(creatures, pilots[0].sub, ac, dt, [], reach);
+  for (const roar of roars) for (const { id, sub } of pilots) {
+    const dx = roar.x - sub.x, dy = roar.y - sub.y, distance = Math.hypot(dx, dy);
+    if (distance <= 1200 * reach * (sub.silentRunning ? 1.5 : 1)) {
+      events.push({ ...roar, pilotId: id, distance, bearing: Math.atan2(dy, dx) });
+    }
+  }
+  stepActors(creatures, world, null, null, ac, decoys, dt, events, roars, pilots);
+}
+
+function stepActors(creatures, world, sub, lightState, ac, decoys, dt, events, roars, pilots) {
   for (const c of creatures) {
     const def = CREATURE_TYPES[c.type];
+    let pilot, sound;
+    if (pilots) {
+      if (['LEVIATHAN', 'STALKER', 'EEL_SWARM'].includes(c.type)) sound = loudest(c, def, null, ac, decoys, world, pilots);
+      pilot = selectListener(c, def, pilots, world, sound);
+      ({ sub, lightState } = pilot);
+    }
+    const before = events.length;
     const d = Math.hypot(c.x - sub.x, c.y - sub.y);
     c.phase += dt;
     c.timer = Math.max(0, c.timer - dt);
@@ -308,7 +397,7 @@ export function stepEcology(creatures, world, sub, lightState, ac, decoys, stats
     } else if (c.type === 'JELLY') {
       jelly(c, def, world, sub, creatures, d, dt);
     } else if (c.type === 'EEL_SWARM') {
-      eels(c, def, sub, world, ac, decoys, d, dt, events);
+      eels(c, def, sub, world, ac, decoys, d, dt, events, sound, !!pilots);
     } else if (c.type === 'MIMIC') {
       c.tremor = c.state === 'disguised' ? clamp(1 - d / 210, 0, 1) : 0;
       if (c.state === 'disguised') {
@@ -322,13 +411,21 @@ export function stepEcology(creatures, world, sub, lightState, ac, decoys, stats
         if (d < def.sensoryRange) { c.state = 'lunge'; c.target = { x: sub.x, y: sub.y, kind: 'sub' }; c.timer = 1; }
       }
       steer(c, world, c.state === 'lunge' ? c.target : patrol(c), c.state === 'lunge' ? def.attackSpeed : def.speed, dt);
-    } else hunter(c, def, sub, world, lightState, ac, decoys, d, dt, events, creatures, roars);
+    } else hunter(c, def, sub, world, lightState, ac, decoys, d, dt, events, creatures, roars, sound, pilot?.id);
+    if (pilot) for (let i = before; i < events.length; i++) events[i].pilotId = pilot.id;
 
-    if (c.state === 'lunge' && vesselSignals.has(c.target?.kind) &&
+    if (pilots && c.state === 'lunge') {
+      const contact = nearest(c, pilots, (p, dist) => p.sub.hull > 0 && dist <= c.radius + p.sub.radius);
+      if (!contact) continue;
+      pilot = contact;
+      sub = contact.sub;
+    }
+    if (c.state === 'lunge' && (vesselSignals.has(c.target?.kind) || (pilots && c.target?.pilotId !== undefined)) &&
         Math.hypot(c.x - sub.x, c.y - sub.y) <= c.radius + sub.radius && sub.hull > 0) {
       sub.hull = Math.max(0, sub.hull - def.damage);
       if (sub.hull === 0) sub.causeOfLoss = 'PREDATOR_ATTACK';
       events.push({ type: 'HULL_IMPACT', intensity: def.damage / 35, depth: sub.depthMeters });
+      if (pilot) events.at(-1).pilotId = pilot.id;
       c.state = 'cooldown'; c.timer = 2.6;
     }
   }
