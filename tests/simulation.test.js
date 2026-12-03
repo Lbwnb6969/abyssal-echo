@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CREATURE_TYPES, DEFAULT_UPGRADES, DOCK_ZONE, FIXED_DT as dt, RELIC_DEFS, SALVAGE_TYPES,
-  BOUNTY_DEFS, CHOIR_HEART_DEF, UPGRADE_DEFS, createRng, evaluateBounties, getStratumAtDepth, getUpgradeStats } from '../public/js/engine/constants.js';
+  BOUNTY_DEFS, CHOIR_HEART_DEF, LANDMARK_IDS, LANDMARK_META, SEA_STATES, UPGRADE_DEFS,
+  createRng, evaluateBounties, getSeaStateForSeed, getStratumAtDepth, getUpgradeStats } from '../public/js/engine/constants.js';
 import { generateWorld } from '../public/js/engine/world.js';
 import { stepSubmarinePhysics } from '../public/js/engine/physics.js';
 import { computeFloodlightPolygon, isPointInFloodlight } from '../public/js/engine/lighting.js';
@@ -60,7 +61,8 @@ test('seeded terrain, placements and radius-clear route past 1610 m', () => {
     assert.deepEqual([w.cols, w.rows, w.cellSize, w.grid.length], [60, 413, 40, 60 * 413]);
     assert.ok(reachableDepth(w) >= 1610, 'sealed route for ' + seed);
     for (let y = 30; y < 280; y += 20) for (let x = 1090; x <= 1310; x += 20) assert.ok(!w.sampleCollision(x, y, 22).collided);
-    assert.ok(w.vents.length >= 14 && w.vents.length <= 22);
+    const baseVents = w.vents.length - (w.seaState.id === 'thermal_surge' ? 3 : 0);
+    assert.ok(baseVents >= 14 && baseVents <= 22);
     assert.ok(w.wrecks.length >= 10 && w.wrecks.length <= 14);
     for (const v of w.vents) {
       assert.equal(w.isSolid(v.x, v.y - 1), false);
@@ -69,7 +71,8 @@ test('seeded terrain, placements and radius-clear route past 1610 m', () => {
     const relics = w.nodes.filter(n => n.kind === 'relic');
     assert.equal(relics.length, 6);
     assert.equal(new Set(relics.map(n => n.typeId)).size, 6);
-    assert.ok(w.nodes.length - 6 >= 55 && w.nodes.length - 6 <= 75);
+    const baseNodes = w.nodes.length - 6 - w.seaState.bonusSalvage.length;
+    assert.ok(baseNodes >= 55 && baseNodes <= 75);
     for (const n of w.nodes) {
       assert.ok(n.y / 10 >= n.minDepth && n.y / 10 <= n.maxDepth);
       assert.ok(!w.sampleCollision(n.x, n.y, n.radius).collided);
@@ -398,7 +401,7 @@ test('populations are reproducible and stay within configured spawn depth bands'
   for (const seed of [0, 11, 42, 132, 248, 499]) {
     const w = generateWorld(seed), creatures = spawnEcology(w);
     assert.deepEqual(creatures, spawnEcology(w));
-    for (const [type, count] of Object.entries({ JELLY: 24, STALKER: 10, EEL_SWARM: 8, LEVIATHAN: 5, MIMIC: 6 })) {
+    for (const [type, count] of Object.entries({ JELLY: Math.round(24 * w.seaState.jellyMult), STALKER: 10, EEL_SWARM: 8, LEVIATHAN: 5, MIMIC: 6 })) {
       const group = creatures.filter(c => c.type === type);
       assert.equal(group.length, count);
       for (const c of group) {
@@ -793,8 +796,8 @@ test('mechanical bounty thresholds are independent and Choir credit requires ext
   const summary = { outcome: 'EXTRACTED', creditsEarned: 100, maxDepth: 420, vaultsBreached: 1,
     alertsTriggered: 0, relicsFound: ['abyssal_bell'], choirHeartExtracted: true };
   const ids = ['first_haul', 'thermal_diver', 'vault_breacher', 'ghost_pilot', 'relic_hunter', 'abyssal_choir'];
-  assert.deepEqual(BOUNTY_DEFS.map(b => b.id), ids);
-  assert.deepEqual(BOUNTY_DEFS.map(b => b.reward), [90, 160, 180, 220, 240, 600]);
+  assert.deepEqual(BOUNTY_DEFS.map(b => b.id), [...ids, 'b07_witness', 'trench_surveyor', 'veil_drifter']);
+  assert.deepEqual(BOUNTY_DEFS.map(b => b.reward), [90, 160, 180, 220, 240, 600, 260, 300, 210]);
   assert.deepEqual(evaluateBounties(Object.freeze(summary)), ids);
   for (const [i, delta] of [{ creditsEarned: 99 }, { maxDepth: 419 }, { vaultsBreached: 0 },
     { alertsTriggered: 1 }, { relicsFound: [] }, { choirHeartExtracted: false }].entries()) {
@@ -857,6 +860,7 @@ test('all four seeded monuments fit navigable water and frame real salvage', () 
 
 test('B-07 sends true SOS dot/dash timing and a directional contact out to 850/1275 px', () => {
   const world = generateWorld(91), site = world.landmarks[2];
+  world.seaState = SEA_STATES.find(state => state.id === 'calm_abyss');
   const ac = createAcousticsState(), sub = createSubmarineState();
   const pattern = '1010100011101110111000101010000000';
   for (let i = 0; i < 2 * pattern.length; i++) assert.equal(sosPulseAt((i + 0.5) * 0.14), pattern[i % pattern.length] === '1');
@@ -959,4 +963,243 @@ test('smooth silent buoyancy trim adds up to ±140 acceleration, tracks clearanc
   assert.equal(sim.trimTarget, 0);
   sim.sub.breachSerial = 2;
   assert.equal(sim.extractAndFinish().breachesSustained, 2);
+});
+
+test('seeded conditions open the dock funnel, populate clear veils and place three regional bonus deposits', () => {
+  const seeds = new Map();
+  for (let seed = 0; seed < 100; seed++) seeds.set(getSeaStateForSeed(seed).id, seed);
+  assert.deepEqual([...seeds.keys()].sort(), ['acoustic_inversion', 'bio_bloom', 'calm_abyss', 'pressure_squall', 'thermal_surge']);
+  assert.equal(getSeaStateForSeed('daily-2026-12-03'), getSeaStateForSeed('daily-2026-12-03'));
+  for (const [id, seed] of seeds) {
+    const world = generateWorld(seed), state = world.seaState;
+    assert.equal(state.id, id);
+    assert.deepEqual(state, getSeaStateForSeed(seed));
+    assert.equal(state.jellyMult, id === 'bio_bloom' ? 1.55 : 1);
+    assert.equal(state.ventMult, id === 'thermal_surge' ? 1.32 : 1);
+    assert.equal(state.currentMult, id === 'pressure_squall' ? 1.45 : 1);
+    assert.equal(state.acousticMult, id === 'acoustic_inversion' ? 1.25 : 1);
+    for (let y = 120; y <= 1600; y += 8) assert.ok(!world.sampleCollision(DOCK_ZONE.x, y, 65).collided);
+    assert.ok(reachableDepth(world) > 1610);
+    const creatures = spawnEcology(world), colonies = creatures.filter(c => c.type === 'SIPHONOPHORE');
+    assert.equal(creatures.filter(c => c.type === 'JELLY').length, Math.round(24 * state.jellyMult));
+    assert.ok(colonies.length === 5 || colonies.length === 6);
+    for (const c of colonies) {
+      assert.ok(c.y >= 4600 && c.y <= 15600 && !world.sampleCollision(c.x, c.y, c.radius + 10).collided);
+      assert.ok(c.tendrils.length >= 6 && c.tendrils.length <= 8);
+      assert.deepEqual([c.agitated, c.stingClock], [0, 0]);
+    }
+    for (const v of world.vents) assert.ok(v.heatRate >= 12 * state.ventMult && v.force >= 430 * state.ventMult);
+    for (const z of world.currents) close(Math.hypot(z.vx, z.vy), z.strength);
+    assert.ok(world.currents.every(z => z.strength >= 48 * state.currentMult && z.strength <= 88 * state.currentMult));
+    const bonus = world.nodes.slice(world.nodes.findLastIndex(n => n.kind === 'relic') + 1, -1);
+    const expected = { thermal_surge: ['thermal_core', 'thermal_core', 'thermal_core'],
+      bio_bloom: ['abyssal_crystal', 'abyssal_crystal', 'abyssal_crystal'],
+      pressure_squall: ['sunken_crate', 'titanium_scrap', 'sunken_crate'] };
+    assert.deepEqual(bonus.map(n => n.typeId), expected[id] ?? []);
+    for (const n of bonus) assert.ok(n.y >= n.minDepth * 10 && n.y <= n.maxDepth * 10);
+  }
+});
+
+test('inversion extends sonar, passive veil bearings and predator hearing by 25 percent', () => {
+  const sim = new AbyssSimulation({ seed: 9 }), { world, sub } = sim;
+  const veil = sim.creatures.find(c => c.type === 'SIPHONOPHORE');
+  const stalker = sim.creatures.find(c => c.type === 'STALKER');
+  Object.assign(veil, { x: sub.x + 300, y: sub.y });
+  for (const state of SEA_STATES.filter(s => ['calm_abyss', 'acoustic_inversion'].includes(s.id))) {
+    world.seaState = state;
+    const ac = createAcousticsState(), inversion = state.acousticMult > 1;
+    assert.ok(triggerSonarPing(ac, sub, sim.stats, world));
+    close(ac.waves[0].range, sim.stats.sonarRange * state.acousticMult);
+    const hunter = { ...stalker, x: sub.x + 550, y: sub.y };
+    stepEcology([hunter], world, sub, { active: false }, ac, [], sim.stats, dt, []);
+    assert.equal(hunter.target?.kind === 'sonar', inversion);
+    for (let i = 0; i < 60; i++) stepAcoustics(ac, sub, world, [veil], [], sim.stats, {}, dt);
+    const bearing = ac.bearings.find(b => b.kind === 'veil');
+    assert.equal(!!bearing, inversion);
+    if (bearing) assert.equal(bearing.label, 'Siphonophore veil');
+    const echo = ac.echoBlips.find(b => b.id === veil.id);
+    assert.equal(echo.kind, 'SIPHONOPHORE');
+    assert.equal(echo.isHostile, false);
+  }
+});
+
+test('jettison protects artifacts, preserves cargo value through recovery and queues exactly once', () => {
+  const sim = new AbyssSimulation({ seed: 'hatch' }), { sub, world } = sim;
+  world.nodes = [];
+  sim.creatures = [];
+  const item = (kind, typeId, value, mass) => ({ id: typeId, typeId, kind, name: typeId, value, mass });
+  const relic = item('relic', 'abyssal_bell', 1, 12), heart = item('choir_heart', 'choir_heart', 900, 14);
+  const crate = item('salvage', 'sunken_crate', 68, 10), alloy = item('salvage', 'copper_alloy', 34, 5);
+  Object.assign(sub, { cargo: [relic, crate, heart, alloy], cargoMass: 41, vx: 8 });
+  assert.ok(sim.jettisonCargo(99));
+  const [pod] = world.nodes;
+  assert.deepEqual([pod.typeId, pod.x, pod.y, pod.vx, pod.vy, pod.mineTime, pod.mineProgress, pod.harvested, pod.dropped],
+    [alloy.typeId, sub.x, sub.y + sub.radius + 14, 2, 36, 0.65, 0, false, true]);
+  assert.equal(sub.cargoMass, 36); assert.equal(sub.vy, -14);
+  assert.ok(sim.acoustics.noiseEvents.some(e => e.kind === 'jettison' && e.db === 68));
+  const [e] = ticks(sim, 1);
+  assert.equal(e.type, 'CARGO_JETTISONED'); assert.deepEqual(e.item, alloy);
+  assert.ok(pod.y > e.y && pod.vx < 2);
+  // The pilot can point at a drifting pod before enabling the cutter.
+  sim.setInput({ aimAngle: Math.PI / 2 });
+  ticks(sim, 1);
+  assert.equal(sub.aimTarget.id, pod.id);
+  assert.equal(sub.cutterTarget, null);
+  sim.stats.cargoCapacity = 3;
+  sim.setInput({ firingCutter: true });
+  ticks(sim, 1);
+  assert.ok(sub.aimTarget.blockedFull && sub.cutterBlockedFull);
+  assert.equal(pod.mineProgress, 0);
+  sim.stats.cargoCapacity = 5;
+  assert.ok(has(ticks(sim, 43), 'HARVEST_COMPLETE'));
+  assert.ok(pod.harvested && !sub.cutterBlockedFull);
+  assert.deepEqual([sub.cargoMass, sub.cargo.at(-1).value], [41, 34]);
+  sim.setInput({ wantJettison: true, jettisonIndex: 2, firingCutter: false });
+  assert.deepEqual(sim.step(dt / 3), []);
+  sim.setInput({ wantJettison: false, jettisonIndex: 0 });
+  const dropped = sim.step(0.1).filter(e => e.type === 'CARGO_JETTISONED');
+  assert.deepEqual(dropped.map(e => e.item), [heart]);
+  for (const expected of [alloy, crate, relic]) {
+    assert.ok(sim.jettisonCargo());
+    assert.equal(world.nodes.at(-1).typeId, expected.typeId);
+  }
+  assert.equal(sim.jettisonCargo(), false);
+  assert.equal(sub.cargoMass, 0);
+  assert.equal(new Set(world.nodes.map(n => n.id)).size, world.nodes.length);
+  assert.ok(sim.extractAndFinish());
+  sub.cargo.push(crate);
+  assert.equal(sim.jettisonCargo(0), false);
+});
+
+test('a dropped canister settles on a rock floor and full cargo leaves a vault cuttable', () => {
+  const sim = new AbyssSimulation({ seed: 'floor' }), { sub, world } = sim;
+  const floor = sub.y + 65, pod = { ...world.nodes[0], y: sub.y + 30, x: sub.x, dropped: true, vx: 0, vy: 36 };
+  const vault = { ...world.vaults[0], x: sub.x + 65, y: sub.y };
+  const chamber = { ...world, nodes: [pod], vaults: [vault], sampleCollision(x, y, radius) {
+    return { collided: y + radius > floor, penetration: y + radius - floor, nx: 0, ny: -1 };
+  } };
+  sub.aimAngle = 0;
+  sub.cargo = Array(sim.stats.cargoCapacity).fill(pod);
+  for (let i = 0; i < 240; i++) stepSubsystems(sub, chamber, {}, sim.stats, {}, sim.acoustics, [], dt, []);
+  close(pod.y + pod.radius, floor, 0.03); assert.ok(Math.abs(pod.vy) < 1);
+  assert.equal(sub.aimTarget.id, vault.id);
+  assert.ok(sub.aimTarget.isVault && !sub.aimTarget.blockedFull);
+  stepSubsystems(sub, chamber, { firingCutter: true }, sim.stats, {}, sim.acoustics, [], dt, []);
+  assert.ok(vault.cutProgress > 0 && sub.aimTarget.progress === vault.cutProgress && !sub.cutterBlockedFull);
+});
+
+test('veil shelter masks the current tick, stacks with vents and persists after leaving', () => {
+  const sim = new AbyssSimulation({ seed: 'veil-mask' }), { sub, world } = sim;
+  const colony = sim.creatures.find(c => c.type === 'SIPHONOPHORE');
+  sim.creatures = [colony];
+  Object.assign(colony, { x: sub.x + 24, y: sub.y, homeX: sub.x, homeY: sub.y });
+  sim.toggleFloodlight();
+  sim.setInput({ moveY: 1 });
+  ticks(sim, 1);
+  assert.ok(sub.inSiphonophore && sub.veilUsed);
+  const masked = sub.noiseDb;
+  assert.equal(sub.veilMaskDb, 20);
+  stepAcoustics(sim.acoustics, sub, world, [colony], [], sim.stats, { ventMaskDb: 7 }, dt);
+  close(sub.noiseDb, masked - 7);
+  colony.y += 350;
+  ticks(sim, 1);
+  assert.ok(!sub.inSiphonophore && sub.veilUsed);
+  close(sub.noiseDb, masked + 20);
+  Object.assign(colony, { x: sub.x, y: sub.y });
+  sim.toggleSilentRunning();
+  sub.vx = 100;
+  ticks(sim, 1);
+  assert.ok(sub.inSiphonophore && !colony.agitated);
+  assert.equal(sim.getDiveSummary().veilUsed, true);
+});
+
+test('disturbed veils sting at 0.75 s intervals, stop under EMP, and attribute a fatal sting', () => {
+  const sim = new AbyssSimulation({ seed: 'veil-sting' }), { sub } = sim;
+  const colony = sim.creatures.find(c => c.type === 'SIPHONOPHORE');
+  sim.creatures = [colony];
+  Object.assign(colony, { x: sub.x, y: sub.y + 35, homeX: sub.x, homeY: sub.y });
+  const hits = [], heat = sub.heat;
+  for (let i = 0; i < 98; i++) {
+    if (has(ticks(sim, 1), 'SIPHONOPHORE_STING')) hits.push(i);
+  }
+  assert.equal(hits.length, 2);
+  assert.equal(hits[1] - hits[0], 45);
+  close(sub.hull, 100 - (98 - hits[0]) * 3.5 * dt);
+  assert.ok(sub.heat > heat && colony.agitated === 1 && !sub.inSiphonophore && !sub.veilUsed);
+  assert.ok(sim.triggerEmp());
+  assert.equal(colony.stunTimer, 4); assert.equal(colony.agitated, 0);
+  const hull = sub.hull;
+  assert.ok(!has(ticks(sim, 240), 'SIPHONOPHORE_STING'));
+  close(sub.hull, hull);
+  // A dark, fast pass is also disturbing even with the beam off.
+  sim.toggleFloodlight();
+  Object.assign(colony, { x: sub.x, y: sub.y, agitated: 0.5, stunTimer: 0 });
+  Object.assign(sub, { hull: 0.01, vx: 90 });
+  assert.ok(has(ticks(sim, 1), 'SIPHONOPHORE_STING'));
+  assert.equal(sim.getDiveSummary().causeOfLoss, 'PREDATOR_ATTACK');
+  assert.equal(sim.status, 'DESTROYED');
+});
+
+test('deep-only tremors follow a seeded clock, peak smoothly and mask propulsion for predators', () => {
+  const sim = new AbyssSimulation({ seed: 'tremors', upgrades: { hull: 4 } });
+  const twin = new AbyssSimulation({ seed: 'tremors' }), { sub, world, acoustics } = sim;
+  const initial = sim.seismicCooldown;
+  assert.equal(initial, twin.seismicCooldown);
+  assert.ok(initial >= 50 && initial <= 75);
+  ticks(sim, 6);
+  assert.equal(sim.seismicCooldown, initial);
+  const site = world.landmarks[1], stalker = sim.creatures.find(c => c.type === 'STALKER');
+  sim.creatures = []; world.vents = []; world.currents = [];
+  Object.assign(sub, { x: site.x, y: site.y });
+  sim.seismicCooldown = dt;
+  const event = ticks(sim, 1).find(e => e.type === 'SEISMIC_TREMOR');
+  assert.deepEqual(event, { type: 'SEISMIC_TREMOR', depth: sub.depthMeters, intensity: 1 });
+  assert.equal(sub.seismicTimer, 4.5);
+  assert.ok(sim.seismicCooldown >= 50 && sim.seismicCooldown <= 75);
+  ticks(sim, 67); close(sub.seismicIntensity, 0.5, 0.01);
+  ticks(sim, 68); close(sub.seismicIntensity, 1);
+  assert.ok(sim.particles.some(p => p.kind === 'silt' && p.vy < 0));
+  assert.ok(Math.hypot(sim.camera.shakeX, sim.camera.shakeY) > 0);
+  sub.throttle = 0.7; sub.lightActive = false;
+  const heard = intensity => {
+    sub.seismicIntensity = intensity;
+    stepAcoustics(acoustics, sub, world, [], [], sim.stats, {}, dt);
+    const listener = { ...stalker, x: sub.x + 22, y: sub.y };
+    stepEcology([listener], world, sub, { active: false }, acoustics, [], sim.stats, dt, []);
+    return listener.target?.kind === 'sub';
+  };
+  assert.ok(heard(0)); const loud = sub.noiseDb;
+  assert.equal(heard(1), false);
+  close(sub.noiseDb, loud - 18); close(sub.seismicMaskDb, 18);
+  assert.ok(acoustics.noiseHistory.at(-1).db > sub.noiseDb);
+  ticks(sim, 136);
+  assert.deepEqual([sub.seismicTimer, sub.seismicIntensity, sub.seismicMaskDb], [0, 0, 0]);
+});
+
+test('only first approaches count in the dive summary and archive metadata matches the monuments', () => {
+  const sim = new AbyssSimulation({ seed: 'archive', upgrades: { hull: 4 } });
+  sim.creatures = [];
+  assert.deepEqual(sim.getStateSnapshot().seaState, getSeaStateForSeed(sim.seed));
+  assert.deepEqual(LANDMARK_IDS, sim.world.landmarks.map(l => l.id));
+  for (const [i, site] of sim.world.landmarks.entries()) {
+    const meta = LANDMARK_META[i];
+    assert.ok(meta.name && meta.zhName && meta.noteZh && meta.stratum === i + 1);
+    assert.ok(site.y / 10 >= meta.depthBand[0] && site.y / 10 <= meta.depthBand[1]);
+  }
+  sim.acoustics.echoBlips.push({ id: 'mooring_boom', remaining: 2 });
+  ticks(sim, 1);
+  assert.deepEqual(sim.chartState.discoveredLandmarks, ['mooring_boom']);
+  assert.deepEqual(sim.getDiveSummary().landmarksDiscovered, []);
+  for (const site of sim.world.landmarks.slice(1, 3)) {
+    Object.assign(sim.sub, { x: site.x, y: site.y });
+    assert.equal(ticks(sim, 3).filter(e => e.type === 'LANDMARK_DISCOVERED').length, 1);
+  }
+  Object.assign(sim.sub, sim.world.spawnPoint);
+  const summary = sim.extractAndFinish();
+  assert.deepEqual(summary.landmarksDiscovered, ['geothermal_rig', 'predecessor_b07']);
+  assert.equal(summary.seaStateId, sim.world.seaState.id);
+  assert.equal(summary.veilUsed, false);
+  assert.ok(evaluateBounties(summary).includes('trench_surveyor'));
+  summary.landmarksDiscovered.pop();
+  assert.equal(sim.landmarksDiscovered.length, 2);
 });

@@ -9,9 +9,13 @@ const grain = (x, y) => fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453);
 const mix = (a, b, t) => a + (b - a) * t;
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const water = STRATA.map(s => ({ ...s, top: rgb(s.waterTop), bottom: rgb(s.waterBottom) }));
-const hydrophones = { sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
+const hydrophones = { veil: '#6be8c9', sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
   leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', beacon: '#ffcf66', choir: '#ffe68c' };
-const echoColors = { relic: '#ffe28d', choir_heart: hydrophones.choir, vault: '#dbac6c', beacon: hydrophones.beacon };
+const echoColors = { SIPHONOPHORE: hydrophones.veil, relic: '#ffe28d', choir_heart: hydrophones.choir, vault: '#dbac6c', beacon: hydrophones.beacon };
+
+const serene = rgb('#5cf0d0'), agitated = rgb('#ff68b4');
+const veilColor = level => serene.map((v, i) => Math.round(mix(v, agitated[i], level))).join(',');
+const locatorPulse = t => Math.max(0, Math.cos(t * 2.7)) ** 8;
 
 function line(ctx, color, width, ...points) {
   ctx.beginPath();
@@ -131,6 +135,7 @@ export class AbyssRenderer {
   handleEvents(events, time) {
     for (const event of events) {
       if (event.type === 'EEL_ZAP' || event.type === 'THERMAL_TRIP') this.glitchUntil = time + 0.44;
+      if (event.type === 'SIPHONOPHORE_STING') this.glitchUntil = Math.max(this.glitchUntil, time + 0.15 + 0.13 * event.intensity);
     }
   }
 
@@ -192,6 +197,7 @@ export class AbyssRenderer {
     this.lighting(ctx, snapshot);
     this.discharges(ctx, snapshot);
     this.sonar(ctx, snapshot);
+    if (sub.aimTarget) this.targetLock(ctx, sub.aimTarget, time);
     this.screen(ctx);
     this.glass(ctx, snapshot, sim.canDock());
   }
@@ -708,7 +714,22 @@ export class AbyssRenderer {
     ctx.save();
     ctx.translate(n.x, n.y);
     const r = n.radius;
-    if (n.kind === 'choir_heart') {
+    if (n.dropped) {
+      const metal = ctx.createLinearGradient(-r, 0, r, 0);
+      metal.addColorStop(0, '#253436'); metal.addColorStop(0.38, '#84918b'); metal.addColorStop(1, '#263237');
+      ctx.fillStyle = metal;
+      ctx.fillRect(-r * 0.78, -r * 0.72, r * 1.56, r * 1.44);
+      for (const h of [-0.72, 0.55]) {
+        ctx.fillStyle = '#b89a60';
+        ctx.fillRect(-r * 0.85, r * h, r * 1.7, r * 0.2);
+        line(ctx, '#f4d499', 0.75, [-r * 0.85, r * h], [r * 0.85, r * h]);
+      }
+      circle(ctx, 0, -r * 0.8, 2.1, '#6e4623');
+      ctx.globalAlpha = locatorPulse(t);
+      glow(ctx, 0, -r * 0.8, 16, '#ffc063bb', '#ff984230', '#ff984200');
+      circle(ctx, 0, -r * 0.8, 1.6, '#ffe5a4');
+      ctx.globalAlpha = 1;
+    } else if (n.kind === 'choir_heart') {
       this.choirHeart(ctx, r, t);
     } else if (n.kind === 'relic') {
       const pulse = 0.5 + Math.sin(t * 3) * 0.25;
@@ -762,7 +783,26 @@ export class AbyssRenderer {
     if (c.type === 'LEVIATHAN') { this.leviathan(ctx, c, t); return; }
     ctx.save();
     ctx.translate(c.x, c.y);
-    if (c.type === 'JELLY') {
+    if (c.type === 'SIPHONOPHORE') {
+      const tint = veilColor(c.agitated), beat = t * (1.15 + c.agitated) + c.phase * 0.3;
+      for (const strand of c.tendrils) {
+        const x = strand.offset, y = -19 + 0.012 * x * x;
+        const wave = Math.sin(beat + strand.phase), tip = x + 9 * wave;
+        const ribbon = ctx.createLinearGradient(0, y, 0, y + strand.length);
+        ribbon.addColorStop(0, 'rgba(' + tint + ',0.64)');
+        ribbon.addColorStop(0.45, 'rgba(' + tint + ',0.22)');
+        ribbon.addColorStop(1, 'rgba(' + tint + ',0.03)');
+        ctx.beginPath();
+        ctx.moveTo(x - 3, y);
+        ctx.bezierCurveTo(x + 13 * wave, y + 19, tip - 14, y + 33, tip, y + strand.length);
+        ctx.bezierCurveTo(tip - 5, y + 28, x + 18 * wave, y + 14, x + 3, y);
+        ctx.closePath();
+        ctx.fillStyle = ribbon; ctx.fill();
+        ctx.lineWidth = 0.65; ctx.strokeStyle = 'rgba(' + tint + ',0.52)'; ctx.stroke();
+        ellipse(ctx, x, y, 4.8, 3 + 0.7 * wave, 'rgba(' + tint + ',0.8)', 0.02 * x);
+        circle(ctx, x - 1, y - 1, 1.1, '#d7fff0');
+      }
+    } else if (c.type === 'JELLY') {
       for (const m of c.members) {
         const x = m.dx * 1.7 + Math.sin(t * 1.3 + m.phase) * 7;
         const y = m.dy * 1.6 + Math.cos(t * 1.5 + m.phase) * 6;
@@ -1109,7 +1149,10 @@ export class AbyssRenderer {
       const xenon = light ? light.lightState.brightness *
         Math.max(0, 1 - Math.hypot(p.x - light.sub.x, p.y - light.sub.y) / light.lightState.range) ** 0.65 : 0;
       if (light && !xenon) continue;
-      if (p.kind === 'marineSnow') {
+      if (p.kind === 'silt') {
+        ctx.globalAlpha = a * (xenon || 0.38);
+        ellipse(ctx, p.x, p.y, 1.5 + a, 0.85 + a, xenon ? '#d4c5a3' : '#a6a296', p.vx * 0.08);
+      } else if (p.kind === 'marineSnow') {
         ctx.globalAlpha = a * (xenon || 0.48);
         circle(ctx, p.x, p.y, 0.65 + grain(p.vx, p.maxLife) * 0.57, xenon ? '#ffe3a4' : '#91abae');
       } else if (p.kind === 'bubbles') {
@@ -1189,6 +1232,10 @@ export class AbyssRenderer {
     for (const d of decoys) if (this.visible(d, 115)) lamps.push({ x: d.x, y: d.y, r: 101, inner: 0.99, outer: 0.62, color: '255,137,44' });
     for (const c of creatures) {
       if (c.type === 'JELLY' && this.visible(c, 70)) lamps.push({ x: c.x, y: c.y, r: 43, inner: 0.78, outer: 0.47, color: '85,209,245' });
+      if (c.type === 'SIPHONOPHORE' && this.visible(c, 95)) lamps.push({ x: c.x, y: c.y + 7, r: 88, inner: 0.86, outer: 0.43, color: veilColor(c.agitated) });
+    }
+    for (const n of nodes) if (n.dropped && !n.harvested && this.visible(n, 30)) {
+      lamps.push({ x: n.x, y: n.y - n.radius * 0.8, r: 24, inner: 0.3 + 0.65 * locatorPulse(time), outer: 0.16, color: '255,177,73' });
     }
     for (const l of lamps) glow(dark, l.x, l.y, l.r, 'rgba(0,0,0,' + l.inner + ')', 'rgba(0,0,0,' + l.outer + ')', 'rgba(0,0,0,0)');
     dark.globalCompositeOperation = 'source-over';
@@ -1388,6 +1435,24 @@ export class AbyssRenderer {
     ctx.globalCompositeOperation = 'source-over';
   }
 
+  targetLock(ctx, target, time) {
+    const r = target.radius + 8, warning = target.blockedFull;
+    ctx.save();
+    ctx.translate(target.x, target.y);
+    ctx.rotate(time * 0.24);
+    for (let i = 0; i < 4; i++) {
+      line(ctx, '#18292bd9', 3.1, [r - 6, -r], [r, -r], [r, -r + 6]);
+      line(ctx, warning ? '#ff9649' : i % 2 ? '#dfbc78' : '#88f5e3', 1.4, [r - 6, -r], [r, -r], [r, -r + 6]);
+      ctx.rotate(Math.PI / 2);
+    }
+    if (warning) {
+      circle(ctx, 0, 0, r + 2, null, '#ff964967');
+      line(ctx, '#ff9649aa', 1, [-3, -3], [3, 3]);
+      line(ctx, '#ff9649aa', 1, [-3, 3], [3, -3]);
+    }
+    ctx.restore();
+  }
+
   glass(ctx, { sub, stats, bearings, time }, canDock) {
     const { width: w, height: h } = this, x = w / 2, y = h / 2;
     const rx = x * 0.981, ry = y * 0.953;
@@ -1401,6 +1466,13 @@ export class AbyssRenderer {
     vignette.addColorStop(1, '#020709e8');
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, w, h);
+    if (sub.seismicIntensity > 0) {
+      const dust = ctx.createLinearGradient(0, 0, w * 0.2, h);
+      dust.addColorStop(0, '#96938200');
+      dust.addColorStop(1, 'rgba(173,158,128,' + 0.14 * sub.seismicIntensity + ')');
+      ctx.fillStyle = dust;
+      ctx.fillRect(0, 0, w, h);
+    }
     if (sub.silentRunning) {
       ctx.fillStyle = '#0b724234';
       ctx.fillRect(0, 0, w, h);

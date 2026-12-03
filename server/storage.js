@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  UPGRADE_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, BOUNTY_DEFS, evaluateBounties,
+  UPGRADE_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, BOUNTY_DEFS, LANDMARK_IDS, SEA_STATES, getSeaStateForSeed, evaluateBounties,
   getUpgradeStats, clamp, scarsAfterDive, hullScarCount, WORLD_HEIGHT, PX_PER_METER,
 } from '../public/js/engine/constants.js';
 
@@ -27,6 +27,7 @@ function createDefaultData() {
       hullScars: 0,
       decoys: maxDecoys,
       discoveredRelics: [],
+      discoveredLandmarks: [],
       completedBounties: [],
       abyssalMaster: false,
       totalDives: 0,
@@ -39,9 +40,14 @@ function createDefaultData() {
   };
 }
 
+function landmarkIds(value) {
+  return Array.isArray(value) ? [...new Set(value.filter(id => LANDMARK_IDS.includes(id)))] : [];
+}
+
 function profileProgress(profile) {
   return {
     hullScars: hullScarCount(profile.hullScars),
+    discoveredLandmarks: landmarkIds(profile.discoveredLandmarks),
     completedBounties: Array.isArray(profile.completedBounties) ? profile.completedBounties : [],
     abyssalMaster: !!profile.abyssalMaster,
   };
@@ -110,6 +116,9 @@ function sanitizeDive(payload, profile) {
   return {
     id: randomUUID(),
     seed: cleanSeed,
+    seaStateId: SEA_STATES.some(state => state.id === payload.seaStateId) ? payload.seaStateId : getSeaStateForSeed(cleanSeed).id,
+    landmarksDiscovered: landmarkIds(payload.landmarksDiscovered),
+    veilUsed: payload.veilUsed === true,
     mode,
     outcome,
     maxDepth: boundedNumber(payload.maxDepth, MAX_DEPTH),
@@ -275,6 +284,7 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
           profile.totalExtracted += 1;
           profile.bestHaul = Math.max(profile.bestHaul, creditsEarned);
           profile.discoveredRelics = [...new Set([...profile.discoveredRelics, ...diveRecord.relicsFound])];
+          profile.discoveredLandmarks = [...new Set([...profile.discoveredLandmarks, ...diveRecord.landmarksDiscovered])];
         }
 
         if (outcome === 'EXTRACTED' || diveRecord.causeOfLoss === 'DIVE_ABORTED') {

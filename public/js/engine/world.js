@@ -1,4 +1,4 @@
-import { WORLD_WIDTH as width, WORLD_HEIGHT as height, PX_PER_METER, CHOIR_HEART_DEF, SALVAGE_TYPES, RELIC_DEFS, clamp, createRng } from './constants.js';
+import { WORLD_WIDTH as width, WORLD_HEIGHT as height, DOCK_ZONE, PX_PER_METER, CHOIR_HEART_DEF, SALVAGE_TYPES, RELIC_DEFS, clamp, createRng, getSeaStateForSeed } from './constants.js';
 
 import { contourField, smoothField } from './terrain.js';
 import { hasLineOfSight } from './lighting.js';
@@ -28,13 +28,15 @@ function carveTerrain(rng) {
   for (let r = 0; r < rows - 2; r++) {
     const y = (r + 0.5) * cellSize;
     const bend = 330 * Math.sin(y / 1030 + phases[0]) + 165 * Math.sin(y / 487 + phases[1]);
-    const x = 1200 + Math.min(1, y / 1000) * bend;
+    // A vertical approach through 160 m blends continuously into the winding shaft.
+    const blend = clamp((y - 1600) / 1100, 0, 1);
+    const x = DOCK_ZONE.x + blend * blend * (3 - 2 * blend) * bend;
     centers.push(x);
     const half = 181 + 20 * Math.sin(y / 420 + phases[2]) + 16 * Math.cos(y / 710 + phases[3]);
     ellipse(x, y, half, 20, true);
-    if (y < 520) {
-      const blend = clamp((y - 280) / 240, 0, 1);
-      ellipse(1200 + (x - 1200) * blend, y, 450 * (1 - blend) + half * blend, 20, true);
+    if (y < 950) {
+      const taper = clamp((y - 280) / 670, 0, 1);
+      ellipse(x, y, half + (450 - half) * (1 - taper * taper * (3 - 2 * taper)), 20, true);
     }
   }
   // Corridors meet the shaft before flaring into side vaults. A rock rib in
@@ -103,6 +105,7 @@ export function vaultSalvage(world, vault) {
 
 export function generateWorld(seed = 0) {
   const rng = createRng(seed);
+  const seaState = getSeaStateForSeed(seed);
   const { grid, centers, protectedWater, deepestChamber } = carveTerrain(rng);
   const field = smoothField(grid, protectedWater, cols, rows, createRng(String(seed) + '/rock'));
   const terrain = contourField(field, cols, rows, cellSize, width, height);
@@ -164,20 +167,21 @@ export function generateWorld(seed = 0) {
     used.add(point.s);
     return point;
   }
-  const ventCount = 14 + Math.floor(rng() * 9);
+  const baseVents = 14 + Math.floor(rng() * 9);
+  const ventCount = baseVents + (seaState.id === 'thermal_surge' ? 3 : 0);
   for (let i = 0; i < ventCount; i++) {
-    const band = i % 3;
+    const band = i >= baseVents ? 0 : i % 3;
     const { s } = anchor(ventFloors, [350, 750, 1200][band], [750, 1200, 1625][band]);
     const { x, y } = ventSeats.get(s);
     const targetHeight = 135 + rng() * 115;
     let ceiling = cellSize;
     while (ceiling < targetHeight && !terrain.isSolid(x, y - ceiling)) ceiling += cellSize;
     vents.push({ id: 'vent-' + i, x, y, width: 75 + rng() * 45, plumeHeight: Math.min(ceiling, targetHeight),
-      force: 430 + rng() * 170, heatRate: 12 + rng() * 6, noiseDb: 78 + rng() * 11 });
+      force: (430 + rng() * 170) * seaState.ventMult, heatRate: (12 + rng() * 6) * seaState.ventMult, noiseDb: 78 + rng() * 11 });
   }
-  function place(def, kind, min = def.minDepth, max = def.maxDepth, pool = faces) {
+  function place(def, kind, min = def.minDepth, max = def.maxDepth, pool = faces, preferAlcove = false) {
     const radius = def.radius ?? 12;
-    const point = anchor(pool, min, max, radius + 2, kind === 'relic' || def.value >= 150);
+    const point = anchor(pool, min, max, radius + 2, preferAlcove || kind === 'relic' || def.value >= 150);
     if (!point) return null;
     const { x, y } = point;
     nodes.push({ ...def, id: kind === 'choir_heart' ? 'choir-heart-0' : kind + '-' + nodes.length, typeId: def.id, kind, x, y, radius,
@@ -192,6 +196,13 @@ export function generateWorld(seed = 0) {
     else place(def, 'salvage');
   }
   for (const def of RELIC_DEFS) place(def, 'relic');
+  for (const typeId of seaState.bonusSalvage) {
+    const def = SALVAGE_TYPES.find(n => n.id === typeId);
+    const bloom = seaState.id === 'bio_bloom';
+    // Bloom crystals can also form in the thermal canyon.
+    const deposit = bloom ? { ...def, minDepth: 350, maxDepth: 1200 } : def;
+    place(deposit, 'salvage', deposit.minDepth, deposit.maxDepth, faces, true);
+  }
   const chamberFaces = faces.filter(s => Math.hypot((s.x1 + s.x2)/2 - deepestChamber.x, (s.y1 + s.y2)/2 - deepestChamber.y) < 320);
   const choirSeats = suitableSeats(chamberFaces, 88, 1480, 1620);
   const choirFace = place(CHOIR_HEART_DEF, 'choir_heart', 1480, 1620, choirSeats)
@@ -238,7 +249,7 @@ export function generateWorld(seed = 0) {
     const x = centers[Math.floor(y / cellSize)];
     const clearance = terrain.sampleSignedDistance(x, y).distance;
     const halfWidth = Math.min(85, clearance * 0.5), halfHeight = Math.min(160, clearance * 0.8);
-    const angle = rng() * 2 * Math.PI, strength = 48 + rng() * 40;
+    const angle = rng() * 2 * Math.PI, strength = (48 + rng() * 40) * seaState.currentMult;
     // Center-based bounds. The whole rectangle lies in the clear shaft disk.
     currents.push({ id: 'current-' + i, x, y, width: 2 * halfWidth, height: 2 * halfHeight,
       vx: Math.cos(angle) * strength, vy: Math.sin(angle) * strength, strength });
@@ -254,5 +265,5 @@ export function generateWorld(seed = 0) {
       kind: s.ny < -0.7 ? 'kelp' : 'coral', scale: 0.4 + rng(), phase: rng() * Math.PI * 2 });
   }
   monument('choir_amphitheater', monumentSeat(choirFace, 88), 'choir-heart-0');
-  return { seed, width, height, cellSize, cols, rows, grid, ...terrain, landmarks, currents, vaults, vents, nodes, wrecks, flora, spawnPoint: { x: 1200, y: 120 } };
+  return { seed, seaState, width, height, cellSize, cols, rows, grid, ...terrain, landmarks, currents, vaults, vents, nodes, wrecks, flora, spawnPoint: { x: DOCK_ZONE.x, y: 120 } };
 }

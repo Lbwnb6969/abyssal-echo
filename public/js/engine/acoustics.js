@@ -22,7 +22,7 @@ export function emitNoiseEvent(acoustics, event) {
 export function triggerSonarPing(acoustics, sub, stats, world) {
   if (acoustics.cooldown > 0 || sub.thermalTrip > 0 || sub.battery < 1 || sub.powerAlloc.sonar <= 0 || sub.destroyed) return false;
   const gain = Math.sqrt(sub.powerAlloc.sonar / 50);
-  const range = stats.sonarRange * gain;
+  const range = stats.sonarRange * gain * (world.seaState?.acousticMult ?? 1);
   const { x, y } = sub;
   const contacts = [];
   function add(object, kind, dx, dy) {
@@ -45,7 +45,7 @@ export function triggerSonarPing(acoustics, sub, stats, world) {
   acoustics.pingSpike = 0.22;
   sub.battery -= 1;
   acoustics.events.push({ type: 'SONAR_PING', x, y, range, db: 118 });
-  emitNoiseEvent(acoustics, { x, y, db: 118 - (sub.ventMaskDb ?? 0), kind: 'sonar', remaining: 0.22 });
+  emitNoiseEvent(acoustics, { x, y, db: 118 - maskingDb(sub, sub.ventMaskDb), kind: 'sonar', remaining: 0.22 });
   return true;
 }
 
@@ -87,7 +87,7 @@ function sweep(ac, sub, creatures, stats, dt) {
       wave.heard.add(c.id);
       if (c.type === 'MIMIC' && stats.detectMimics) c.mimicDetected = true;
       const masked = c.state === 'disguised' && !c.mimicDetected;
-      deposit(ac, sub, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY');
+      deposit(ac, sub, c, masked ? 'salvage' : c.type, d, !masked && c.type !== 'JELLY' && c.type !== 'SIPHONOPHORE');
     }
   }
   ac.waves = ac.waves.filter(w => w.radius < w.range);
@@ -102,7 +102,7 @@ function listen(sub, world, creatures, decoys, time) {
   const bearings = [];
   function source(obj, range, kind, label, details = {}) {
     const dx = obj.x - sub.x, dy = obj.y - sub.y, distance = Math.hypot(dx, dy);
-    const reach = range * (sub.silentRunning ? 1.5 : 1);
+    const reach = range * (sub.silentRunning ? 1.5 : 1) * (world.seaState?.acousticMult ?? 1);
     if (distance <= reach) bearings.push({ angle: Math.atan2(dy, dx), strength: 1 - distance / reach, kind, distance, label, ...details });
   }
   const wreck = world.landmarks?.find(l => l.kind === 'predecessor_b07');
@@ -113,12 +113,17 @@ function listen(sub, world, creatures, decoys, time) {
   for (const b of sub.activeBeacons ?? []) source(b, 1400, 'beacon', 'Relay buoy');
   for (const c of creatures) {
     if (c.type === 'JELLY') continue;
-    if (c.state === 'disguised') source(c, 175, 'harmonic', 'Irregular harmonic');
+    if (c.type === 'SIPHONOPHORE') source(c, 260, 'veil', 'Siphonophore veil');
+    else if (c.state === 'disguised') source(c, 175, 'harmonic', 'Irregular harmonic');
     else if (c.type === 'LEVIATHAN' && c.clickTime > 0) source(c, 1200, 'leviathan_ping', 'Low-frequency click');
     else source(c, c.type === 'LEVIATHAN' ? 600 : 330, 'predator', c.type);
   }
   for (const flare of decoys) source(flare, 650, 'decoy', 'Acoustic flare');
   return bearings;
+}
+
+function maskingDb(sub, ventMaskDb) {
+  return (ventMaskDb ?? 0) + (sub.veilMaskDb ?? 0) + (sub.seismicMaskDb ?? 0);
 }
 
 export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt) {
@@ -138,12 +143,14 @@ export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt)
   if (sub.scrapeIntensity > 0.01 || env.impactSpeed > 32) {
     db = Math.max(db, 65 + 30 * Math.min(1, Math.max(sub.scrapeIntensity, (env.impactSpeed ?? 0) / 160)));
   }
-  sub.continuousNoiseDb = clamp(db - (env.ventMaskDb ?? 0), 0, 130);
+  sub.seismicMaskDb = 18 * (sub.seismicIntensity ?? 0);
+  const mask = maskingDb(sub, env.ventMaskDb);
+  sub.continuousNoiseDb = clamp(db - mask, 0, 130);
   sub.noiseDb = sub.continuousNoiseDb;
-  if (ac.pingSpike > 0) sub.noiseDb = Math.max(sub.noiseDb, 118 - (env.ventMaskDb ?? 0));
+  if (ac.pingSpike > 0) sub.noiseDb = Math.max(sub.noiseDb, 118 - mask);
   ac.listenTime += dt;
   ac.bearings = listen(sub, world, creatures, decoys, ac.listenTime);
-  ac.noiseHistory.push({ db: sub.noiseDb, spike: ac.pingSpike > 0 ? 1 : 0,
+  ac.noiseHistory.push({ db: sub.noiseDb + sub.seismicMaskDb * 0.45, spike: ac.pingSpike > 0 ? 1 : 0,
     predator: ac.bearings.some(b => b.kind === 'leviathan_ping') ? 1 : 0 });
   if (ac.noiseHistory.length > 64) ac.noiseHistory.shift();
   ac.cooldown = Math.max(0, ac.cooldown - dt);

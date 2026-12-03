@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, getUpgradeStats } from '../public/js/engine/constants.js';
+import { BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, getSeaStateForSeed, getUpgradeStats } from '../public/js/engine/constants.js';
 import { AbyssApi } from '../public/js/api.js';
 import { createAppServer } from '../server/server.js';
 import { createStorage } from '../server/storage.js';
@@ -304,6 +304,9 @@ test('each mechanical bounty pays once, including across concurrent extractions'
     ['ghost_pilot', { maxDepth: 300, alertsTriggered: 0 }],
     ['relic_hunter', { relicsFound: [relicId] }],
     ['abyssal_choir', { choirHeartExtracted: true }],
+    ['b07_witness', { landmarksDiscovered: ['predecessor_b07'] }],
+    ['trench_surveyor', { landmarksDiscovered: ['geothermal_rig', 'mooring_boom'] }],
+    ['veil_drifter', { veilUsed: true, maxDepth: 480 }],
   ];
   const completed = [];
   let balance = initial.credits + 99;
@@ -365,6 +368,7 @@ test('legacy profiles gain bounty defaults on load and persist awards on the nex
   const legacy = createStorage({ dataFile: legacyFile });
   const migrated = await legacy.getProfile();
   assert.deepEqual(migrated.completedBounties, []);
+  assert.deepEqual(migrated.discoveredLandmarks, []);
   assert.equal(migrated.abyssalMaster, false);
   assert.equal(migrated.ballastCharges, 2);
   assert.equal(migrated.credits, legacyProfile.credits);
@@ -379,7 +383,7 @@ test('legacy profiles gain bounty defaults on load and persist awards on the nex
   assert.equal(result.bountyCredits, rewards.vault_breacher + rewards.abyssal_choir);
   const saved = JSON.parse(await readFile(legacyFile, 'utf8'));
   assert.deepEqual(saved.profile, {
-    ...legacyProfile, hullScars: 0, totalDives: 2, totalExtracted: 2, decoys: migrated.maxDecoys,
+    ...legacyProfile, discoveredLandmarks: [], hullScars: 0, totalDives: 2, totalExtracted: 2, decoys: migrated.maxDecoys,
     credits: legacyProfile.credits + result.bountyCredits,
     completedBounties: result.newlyCompletedBounties, abyssalMaster: true,
   });
@@ -395,7 +399,7 @@ test('reset restores a fresh campaign and clears dive history and daily entries'
   const { profile } = await post('/api/profile/reset');
   const stats = getUpgradeStats(DEFAULT_UPGRADES);
   assert.deepEqual(profile, {
-    credits: 80, upgrades: DEFAULT_UPGRADES, hull: 100, hullScars: 0, decoys: 3, discoveredRelics: [],
+    credits: 80, upgrades: DEFAULT_UPGRADES, hull: 100, hullScars: 0, decoys: 3, discoveredRelics: [], discoveredLandmarks: [],
     completedBounties: [], abyssalMaster: false, ballastCharges: stats.ballastCharges,
     totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
     stats, maxHull: 100, maxDecoys: 3, crushDepth: stats.crushDepth, repairCost: 0, restockCost: 0,
@@ -455,4 +459,29 @@ test('offline saves migrate, retain scars across sessions, and clear them on suc
   assert.equal((await api.service('restock')).profile.hullScars, 1);
   assert.equal((await api.service('full')).profile.hullScars, 0);
   assert.equal((await new AbyssApi().getProfile()).profile.hullScars, 0);
+});
+
+test('landmark archives merge unique valid approaches only after extraction and survive reload', async () => {
+  await post('/api/profile/reset');
+  const lost = await finishDive({ outcome: 'DESTROYED', maxDepth: 900, veilUsed: true,
+    landmarksDiscovered: ['predecessor_b07', 'mooring_boom'], seaStateId: 'invalid' });
+  assert.deepEqual(lost.profile.discoveredLandmarks, []);
+  assert.deepEqual(lost.newlyCompletedBounties, []);
+  assert.equal(lost.diveRecord.seaStateId, getSeaStateForSeed('api-dive').id);
+  assert.ok(lost.diveRecord.veilUsed);
+  const first = await finishDive({ maxDepth: 479, veilUsed: true, seaStateId: 'bio_bloom',
+    landmarksDiscovered: ['mooring_boom', 'unknown', 'mooring_boom', null] });
+  assert.deepEqual(first.profile.discoveredLandmarks, ['mooring_boom']);
+  assert.deepEqual(first.diveRecord.landmarksDiscovered, ['mooring_boom']);
+  assert.equal(first.diveRecord.seaStateId, 'bio_bloom');
+  assert.ok(!first.newlyCompletedBounties.includes('veil_drifter') && !first.newlyCompletedBounties.includes('trench_surveyor'));
+  const malformed = await finishDive({ landmarksDiscovered: 'predecessor_b07', veilUsed: 'true', maxDepth: 480 });
+  assert.deepEqual(malformed.diveRecord.landmarksDiscovered, []);
+  assert.equal(malformed.diveRecord.veilUsed, false);
+  const next = await finishDive({ landmarksDiscovered: ['geothermal_rig', 'predecessor_b07'], veilUsed: true, maxDepth: 480 });
+  assert.deepEqual(next.newlyCompletedBounties, ['b07_witness', 'trench_surveyor', 'veil_drifter']);
+  assert.equal(next.bountyCredits, 770);
+  const reloaded = createStorage({ dataFile });
+  assert.deepEqual((await reloaded.getProfile()).discoveredLandmarks, ['mooring_boom', 'geothermal_rig', 'predecessor_b07']);
+  assert.deepEqual((await reloaded.getDiveHistory()).dives[0], next.diveRecord);
 });

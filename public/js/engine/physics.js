@@ -72,7 +72,7 @@ export function stepSubmarinePhysics(sub, world, input, stats, env, dt) {
     if (!strength) continue;
     inVent = true;
     ay -= vent.force * strength;
-    ax += 52 * strength * Math.sin((env.time ?? 0) * 6 + sub.y * 0.033);
+    ax += 52 * (world.seaState?.ventMult ?? 1) * strength * Math.sin((env.time ?? 0) * 6 + sub.y * 0.033);
     ventHeatRate = Math.max(ventHeatRate, vent.heatRate * strength);
     ventMaskDb = Math.max(ventMaskDb, vent.noiseDb * 0.52 * strength);
   }

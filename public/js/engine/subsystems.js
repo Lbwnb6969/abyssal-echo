@@ -1,4 +1,4 @@
-import { DOCK_ZONE, PX_PER_METER, clamp, getUpgradeStats } from './constants.js';
+import { DOCK_ZONE, PX_PER_METER, SALVAGE_TYPES, RELIC_DEFS, CHOIR_HEART_DEF, clamp, getUpgradeStats } from './constants.js';
 import { hasLineOfSight } from './lighting.js';
 import { moveCircle } from './physics.js';
 import { vaultSalvage } from './world.js';
@@ -10,6 +10,9 @@ export function createSubmarineState(upgrades = {}, overrides = {}) {
     x: 1200, y: 120, vx: 0, vy: 0, radius: 22, aimAngle: Math.PI / 2,
     hull: stats.maxHull, oxygen: 100, battery: stats.maxBattery, heat: 24, thermalTrip: 0,
     cargo: [], cargoMass: 0, totalMass: stats.baseMass, breaches: [], bilgeWater: 0,
+    aimTarget: null, cutterBlockedFull: false,
+    inSiphonophore: false, veilMaskDb: 0, veilUsed: false,
+    seismicTimer: 0, seismicIntensity: 0, seismicMaskDb: 0,
     decoys: stats.maxDecoys, decoysUsed: 0, activeDecoys: [],
     ballastCharges: stats.ballastCharges, ballastBoostTimer: 0, empCooldown: 0, empWaves: [],
     beacons: 3, activeBeacons: [], vaultsBreached: 0, alertsTriggered: 0, choirHeartExtracted: false,
@@ -46,6 +49,29 @@ function damage(sub, amount, cause) {
   if (sub.hull <= 0) return;
   sub.hull = Math.max(0, sub.hull - amount);
   if (sub.hull === 0) sub.causeOfLoss = cause;
+}
+
+export function jettisonCargo(sub, world, acoustics, events, index = -1) {
+  if (sub.destroyed || !sub.cargo.length) return false;
+  if (!Number.isInteger(index) || index < 0 || index >= sub.cargo.length) {
+    const precious = item => item.kind === 'relic' || item.kind === 'choir_heart' || item.typeId === 'choir_heart';
+    index = 0;
+    for (let i = 1; i < sub.cargo.length; i++) {
+      const a = sub.cargo[i], b = sub.cargo[index];
+      if (precious(a) === precious(b) ? a.value < b.value : !precious(a)) index = i;
+    }
+  }
+  const [item] = sub.cargo.splice(index, 1);
+  sub.cargoMass = sub.cargo.reduce((mass, n) => mass + n.mass, 0);
+  const def = world.nodes.find(n => n.id === item.id) ?? SALVAGE_TYPES.find(n => n.id === item.typeId)
+    ?? RELIC_DEFS.find(n => n.id === item.typeId) ?? (item.typeId === 'choir_heart' ? CHOIR_HEART_DEF : {});
+  const x = sub.x, y = sub.y + sub.radius + 14;
+  world.nodes.push({ radius: 12, color: '#d4ac69', ...def, ...item, id: 'pod-' + world.nodes.length,
+    x, y, dropped: true, vx: sub.vx * 0.25, vy: 36, mineTime: 0.65, mineProgress: 0, harvested: false });
+  sub.vy -= 14;
+  emitNoiseEvent(acoustics, { x, y, db: 68, kind: 'jettison' });
+  events.push({ type: 'CARGO_JETTISONED', item, x, y });
+  return true;
 }
 
 export function detectLoss(sub, events) {
@@ -92,7 +118,8 @@ function mine(sub, world, creatures, stats, acoustics, dt, events) {
   sub.cutterTarget = null;
   sub.cutterSparks = false;
   sub.cuttingVault = false;
-  if (!sub.cutterActive) return;
+  sub.aimTarget = null;
+  sub.cutterBlockedFull = false;
   let best = stats.cutterRange;
   let target;
   const ax = Math.cos(sub.aimAngle), ay = Math.sin(sub.aimAngle);
@@ -106,15 +133,27 @@ function mine(sub, world, creatures, stats, acoustics, dt, events) {
   for (const vault of world.vaults ?? []) if (!vault.opened) consider(vault);
   for (const c of creatures) if (c.type === 'MIMIC' && c.state === 'disguised') consider(c);
   if (!target) return;
+  const isVault = target.cutTime !== undefined;
+  const mimic = target.type === 'MIMIC';
+  const blockedFull = !isVault && sub.cargo.length >= stats.cargoCapacity;
+  sub.aimTarget = { id: target.id, x: target.x, y: target.y, radius: target.radius,
+    kind: isVault ? 'vault' : target.kind ?? 'salvage', typeId: target.typeId ?? 'vault',
+    name: target.name ?? (mimic ? 'Abyssal Crystal' : 'Sealed Vault'),
+    zhName: target.zhName ?? (mimic ? '深渊水晶' : '密封舱门'), value: target.value ?? (mimic ? 160 : 0),
+    progress: target.mineProgress ?? target.cutProgress ?? 0, isVault, inRange: true, blockedFull };
+  if (!sub.cutterActive) return;
+  sub.cutterBlockedFull = blockedFull && !mimic;
   sub.cutterTarget = { id: target.id, x: target.x, y: target.y };
   sub.cutterSparks = true;
   if (target.type === 'MIMIC') { target.cut = true; return; }
   if (target.cutTime !== undefined) {
     sub.cuttingVault = true;
     target.cutProgress += dt * stats.cutterRate / target.cutTime;
+    sub.aimTarget.progress = target.cutProgress;
     if (target.cutProgress >= 1 - 1e-12) {
       target.cutProgress = 1;
       target.opened = true;
+      sub.aimTarget = null;
       sub.vaultsBreached++;
       world.nodes.push(...vaultSalvage(world, target));
       events.push({ type: 'VAULT_BREACHED', id: target.id, x: target.x, y: target.y });
@@ -124,8 +163,10 @@ function mine(sub, world, creatures, stats, acoustics, dt, events) {
   }
   if (sub.cargo.length >= stats.cargoCapacity) return;
   target.mineProgress = Math.min(1, target.mineProgress + dt * stats.cutterRate * (0.925 + sub.powerAlloc.pump / 200) / target.mineTime);
+  sub.aimTarget.progress = target.mineProgress;
   if (target.mineProgress < 1) return;
   target.harvested = true;
+  sub.aimTarget = null;
   const { id, typeId, kind, name, value, mass } = target;
   sub.cargo.push({ id, typeId, kind, name, value, mass });
   sub.cargoMass += mass;
@@ -193,6 +234,13 @@ export function stepSubsystems(sub, world, input, stats, env, acoustics, creatur
     item.y = item.startY + (sub.y - item.startY) * t;
     return true;
   });
+  for (const n of world.nodes) {
+    if (!n.dropped || n.harvested) continue;
+    const drag = Math.exp(-1.25 * dt);
+    n.vx *= drag;
+    n.vy = n.vy * drag + 44 * dt;
+    moveCircle(n, world, dt, 0.15);
+  }
   mine(sub, world, creatures, stats, acoustics, dt, events);
   if (input.wantDecoy) launchFlare(sub, input.aimAngle ?? sub.aimAngle, events);
   for (const d of sub.activeDecoys) {

@@ -4,6 +4,28 @@ export const PX_PER_METER = 10;
 export const FIXED_DT = 1 / 60;
 export const DOCK_ZONE = Object.freeze({ x: 1200, y: 110, radius: 115 });
 
+export const SEA_STATES = [
+  ['calm_abyss', 'Calm Abyss', '深渊静潮', '潮流平缓，声呐传播正常。', 'Steady currents and normal acoustic reach.', {}],
+  ['thermal_surge', 'Thermal Surge', '地热活跃期', '热泉升流增强，峡谷中有更多热泉核心。', 'Stronger, hotter plumes expose thermal cores in the canyon.', { ventMult: 1.32, bonusSalvage: ['thermal_core', 'thermal_core', 'thermal_core'] }],
+  ['bio_bloom', 'Bioluminescent Bloom', '荧光水母潮', '水母群照亮中层水域，留意深渊水晶。', 'Jelly blooms illuminate crystal deposits at mid-depth.', { jellyMult: 1.55, bonusSalvage: ['abyssal_crystal', 'abyssal_crystal', 'abyssal_crystal'] }],
+  ['acoustic_inversion', 'Acoustic Inversion', '深海声道逆温', '声呐探得更远，捕食者也能听得更远。', 'Sonar, hydrophones and predators hear 25% farther.', { acousticMult: 1.25 }],
+  ['pressure_squall', 'Pressure Squall', '深渊暗涌', '强流横穿主井，货箱与钛残片积在侧洞。', 'Strong crosscurrents leave crates and titanium in side chambers.', { currentMult: 1.45, bonusSalvage: ['sunken_crate', 'titanium_scrap', 'sunken_crate'] }],
+].map(([id, name, zhName, briefZh, briefEn, modifiers]) => ({
+  id, name, zhName, briefZh, briefEn, ventMult: 1, currentMult: 1, acousticMult: 1, jellyMult: 1, bonusSalvage: [], ...modifiers,
+}));
+
+export function getSeaStateForSeed(seed = 0) {
+  return SEA_STATES[Math.floor(createRng(seed)() * SEA_STATES.length)];
+}
+
+export const LANDMARK_META = [
+  ['mooring_boom', 'Mooring Boom', '系泊吊臂', 1, [180, 300], '旧吊臂仍悬在陆架崖壁上。'],
+  ['geothermal_rig', 'Geothermal Rig', '地热钻台', 2, [500, 680], '热泉蒸流穿过钻台支架。'],
+  ['predecessor_b07', 'Bathysphere-07', '前代潜器 07 号', 3, [920, 1120], '黑匣子仍在密封舱门旁呼救。'],
+  ['choir_amphitheater', 'Choir Amphitheater', '圣咏环形剧场', 4, [1480, 1620], '层叠的岩壁环抱着圣咏核心。'],
+].map(([id, name, zhName, stratum, depthBand, noteZh]) => ({ id, name, zhName, stratum, depthBand, noteZh }));
+export const LANDMARK_IDS = LANDMARK_META.map(site => site.id);
+
 export const STRATA = [
   { id: 1, name: 'Twilight Silt Shelf', zhName: '暮光淤泥陆架', minDepth: 0, maxDepth: 350,
     waterTop: '#176778', waterBottom: '#09263e', rockColor: '#233949', rockHighlight: '#537267', accentColor: '#66eac9', ambientLight: 0.38 },
@@ -78,6 +100,9 @@ export const BOUNTY_DEFS = [
   ['ghost_pilot', 'Ghost Pilot', '静默幽灵', '抵达 300 米并返航，全程未触发生物警报。', 'Reach 300 m and extract without triggering a creature alert.', 220],
   ['relic_hunter', 'Relic Hunter', '深海寻遗', '带回至少一件遗物。', 'Extract with a relic.', 240],
   ['abyssal_choir', 'Choir Master', '圣咏加冕', '带回深渊圣咏核心。', 'Extract with the Abyssal Choir Heart.', 600],
+  ['b07_witness', 'B-07 Witness', '07号见证者', '接近前代潜器 07 号并返航。', 'Approach Bathysphere-07 and extract.', 260],
+  ['trench_surveyor', 'Trench Surveyor', '深渊测绘师', '单次潜航探访两处遗址并返航。', 'Visit two monuments in one dive and extract.', 300],
+  ['veil_drifter', 'Veil Drifter', '帷幕潜行者', '借管水母藏身，抵达 480 米并返航。', 'Shelter in a veil, reach 480 m and extract.', 210],
 ].map(([id, name, zhName, descZh, descEn, reward]) => ({ id, name, zhName, descZh, descEn, reward }));
 
 export function evaluateBounties(summary) {
@@ -89,6 +114,9 @@ export function evaluateBounties(summary) {
   if (summary.maxDepth >= 300 && summary.alertsTriggered === 0) earned.push('ghost_pilot');
   if (summary.relicsFound?.length >= 1) earned.push('relic_hunter');
   if (summary.choirHeartExtracted === true) earned.push('abyssal_choir');
+  if (summary.landmarksDiscovered?.includes('predecessor_b07')) earned.push('b07_witness');
+  if ((summary.landmarksDiscovered?.length ?? 0) >= 2) earned.push('trench_surveyor');
+  if (summary.veilUsed === true && summary.maxDepth >= 480) earned.push('veil_drifter');
   return earned;
 }
 
@@ -111,6 +139,7 @@ export const CREATURE_TYPES = {
   EEL_SWARM: species('EEL_SWARM', 360, 1180, 12, 46, 160, 0, 42, 420),
   LEVIATHAN: species('LEVIATHAN', 765, 1610, 37, 42, 205, 32, 40, 1050),
   MIMIC: species('MIMIC', 755, 1620, 15, 24, 210, 14, 0, 95),
+  SIPHONOPHORE: species('SIPHONOPHORE', 460, 1560, 44, 6, 0, 0, 0, 130),
 };
 
 // FNV-1a permits reproducible named expeditions as well as numeric mulberry32 seeds.

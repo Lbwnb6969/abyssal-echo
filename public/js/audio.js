@@ -1,6 +1,6 @@
 import { clamp } from './engine/constants.js';
 
-const echoPitch = { choir_heart: 587.33, relic: 1470, vault: 312, beacon: 1175, wreck: 732, JELLY: 1290 };
+const echoPitch = { choir_heart: 587.33, relic: 1470, vault: 312, beacon: 1175, wreck: 732, JELLY: 1290, SIPHONOPHORE: 1046.5 };
 
 function nearestSource(objects, sub, accept) {
   let source, distance = Infinity;
@@ -75,6 +75,12 @@ export class AbyssAudioEngine {
     this.flowBus = this.spatialBus();
     this.flow = this.layer('noise', 'bandpass', 460, 0.6, this.flowBus);
     this.choirBus = this.spatialBus();
+    this.veilBus = this.spatialBus();
+    this.veilPad = [392, 588.6, 1051].map(hz => {
+      const voice = this.layer('sine', 'lowpass', 1800, 0.7, this.veilBus);
+      voice.source.frequency.value = hz;
+      return voice;
+    });
     this.choir = ['sine', 'triangle', 'sine'].map(wave => this.layer(wave, 'lowpass', 1450, 0.7, this.choirBus));
   }
 
@@ -173,6 +179,14 @@ export class AbyssAudioEngine {
     set(this.cutter.source.frequency, 106 + 14 * Math.sin(time * 51), 0.025);
     set(this.cutter.gain.gain, cutting ? 0.085 : 0, 0.03);
     set(this.arc.gain.gain, cutting ? 0.13 * (0.25 + Math.random() * 0.75) : 0, 0.025);
+    if (sub.inSiphonophore && this.veilBus.pan) {
+      const veil = nearestSource(snapshot.creatures, sub, c => c.type === 'SIPHONOPHORE' && !c.stunTimer);
+      set(this.veilBus.pan, veil.pan, 0.35);
+    }
+    this.veilPad.forEach((voice, i) => {
+      const breath = 0.78 + 0.22 * Math.cos(time * 0.9 + i * 1.8);
+      set(voice.gain.gain, sub.inSiphonophore ? 0.038 * breath / (i + 1) : 0, 0.35);
+    });
     this.environment(snapshot, set);
     if (sub.depthMeters > 450) {
       this.pressureClock -= dt;
@@ -299,6 +313,25 @@ export class AbyssAudioEngine {
     if (!this.ctx || this.muted) return;
     for (const event of events) {
       switch (event.type) {
+        case 'CARGO_JETTISONED':
+          this.burst(810, 0.24, 0.22, 0.8, 0, { endBand: 190 });
+          this.tone(92, 37, 0.21, 0.32, 'triangle', 0.035);
+          this.tone(718, 392, 0.55, 0.13, 'sine', 0.15, { fm: [181, 76, 113], output: this.hydrophone });
+          break;
+        case 'SEISMIC_TREMOR':
+          this.tone(49, 28, 4.4, 0.32, 'sine', 0, { attack: 0.85, fm: [7, 3, 9] });
+          this.burst(240, 3.9, 0.29, 0.6, 0.18, { attack: 1.1, endBand: 71 });
+          this.burst(860, 2.1, 0.1, 1.3, 0.78, { attack: 0.27, endBand: 225, pan: -0.35 });
+          break;
+        case 'SIPHONOPHORE_STING':
+          this.burst(3600, 0.095, 0.17 * event.intensity, 2.1, 0, { attack: 0.003 });
+          this.tone(2310, 1490, 0.34, 0.11 * event.intensity, 'sine', 0.025, { fm: [196, 63, 450] });
+          break;
+        case 'LANDMARK_DISCOVERED':
+          this.burst(1510, 0.055, 0.12, 2.4, 0, { attack: 0.003 });
+          this.tone(732, 726, 0.26, 0.13, 'triangle', 0.035, { output: this.hydrophone });
+          this.tone(1098, 1089, 0.68, 0.1, 'sine', 0.22, { output: this.hydrophone });
+          break;
         case 'SONAR_PING':
           this.tone(1360, 1140, 0.68, 0.29, 'sine', 0, { band: 1270, q: 12, output: this.hydrophone });
           this.tone(2580, 2220, 0.27, 0.07, 'triangle');
