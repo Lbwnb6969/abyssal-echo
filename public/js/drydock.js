@@ -1,4 +1,4 @@
-import { BOUNTY_DEFS, RELIC_DEFS, UPGRADE_DEFS, clamp, getUpgradeStats } from './engine/constants.js';
+import { BOUNTY_DEFS, LANDMARK_META, RELIC_DEFS, UPGRADE_DEFS, clamp, getUpgradeStats } from './engine/constants.js';
 import { serviceCosts } from './api.js';
 
 const systems = {
@@ -157,8 +157,11 @@ export class DrydockController {
     this.tabButtons = [...root.querySelectorAll('[data-tab]')];
     this.relicGrid = find('#relic-grid');
     this.relicCount = find('#relic-count');
+    this.landmarkGrid = find('#landmark-grid');
+    this.landmarkCount = find('#landmark-count');
     this.bountyGrid = find('#bounty-grid');
     this.bountyCount = find('#bounty-count');
+    this.renderLandmarks();
     this.renderBounties();
     this.latest = find('#latest-dive');
     this.logs = find('#dive-logs');
@@ -262,8 +265,11 @@ export class DrydockController {
     this.depth.textContent = formatter.format(Math.round(profile.deepestMeters));
     this.masterSeal.hidden = profile.abyssalMaster !== true;
     const stats = profile.stats ?? getUpgradeStats(profile.upgrades);
+    const hullLow = profile.hull < profile.maxHull * 0.6;
+    const hullText = '船体 HULL  ' + Math.ceil(profile.hull) + '/' + profile.maxHull +
+      (profile.hullScars ? ' · 焊补 ' + profile.hullScars : '') + (hullLow ? ' · 建议整备' : '');
     this.condition.replaceChildren(
-      textCell('船体 HULL  ' + Math.ceil(profile.hull) + '/' + profile.maxHull + (profile.hullScars ? ' · 焊补 ' + profile.hullScars : ''), 'mono'),
+      textCell(hullText, hullLow ? 'mono hull-warn' : 'mono'),
       textCell('诱饵 DECOYS  ' + profile.decoys + '/' + profile.maxDecoys, 'mono'),
       textCell('压载急吹 BALLAST ' + stats.ballastCharges, 'mono'),
     );
@@ -287,15 +293,18 @@ export class DrydockController {
     this.selectSystem(this.currentSystem, false);
     this.updateControls();
     this.renderRelics(profile.discoveredRelics);
+    this.renderLandmarks(profile.discoveredLandmarks);
     this.renderBounties(profile.completedBounties);
   }
 
   updateControls() {
     const profile = this.profile;
     const costs = serviceCosts(profile);
+    const hullLow = profile.hull < profile.maxHull * 0.6;
     for (const button of this.services) {
       const action = button.dataset.service;
       button.disabled = this.busy || (costs[action] === 0 && !(action !== 'restock' && profile.hullScars));
+      button.classList.toggle('hull-warn', action === 'repair' && hullLow && !button.disabled);
       const cost = costs[action] ? costs[action] + ' CR' : '';
       button.dataset.costLabel = cost;
       button.title = cost;
@@ -315,6 +324,23 @@ export class DrydockController {
         position + '"></div><div class="relic-label"><strong>' + relic.zhName + '</strong><small>' +
         (found ? relic.name : '未发现 · ' + relic.minDepth + '–' + relic.maxDepth + ' m') + '</small>' +
         (found ? '<p class="field-note">' + relicNotes[relic.id] + '</p>' : '') + '</div></article>';
+    }).join('');
+  }
+
+  renderLandmarks(discovered = []) {
+    if (!this.landmarkGrid) return;
+    const known = new Set(discovered);
+    this.landmarkCount.textContent = LANDMARK_META.filter(site => known.has(site.id)).length + ' / ' + LANDMARK_META.length;
+    this.landmarkGrid.innerHTML = LANDMARK_META.map((site, index) => {
+      const found = known.has(site.id);
+      const position = (index % 2) * 100 + '% ' + Math.floor(index / 2) * 100 + '%';
+      const depthText = site.depthBand[0] + '–' + site.depthBand[1] + ' m';
+      return '<article class="landmark-card ' + (found ? 'discovered' : 'unknown') + '" title="' +
+        (found ? site.zhName + ' · ' + site.noteZh : site.zhName + ' · 未探明（' + depthText + '）') + '">' +
+        '<div class="landmark-art" style="background-position:' + position + '"></div>' +
+        '<div class="relic-label"><strong>' + site.zhName + '</strong><small>' +
+        (found ? site.name : depthText) + '</small>' +
+        (found ? '<p class="field-note">' + site.noteZh + '</p>' : '') + '</div></article>';
     }).join('');
   }
 

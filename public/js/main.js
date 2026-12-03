@@ -27,7 +27,7 @@ const keys = new Set();
 const movement = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 const bindings = {
   Space: 'ping', KeyF: 'decoy', KeyQ: 'silent', KeyL: 'light', KeyE: 'pump', KeyR: 'dock',
-  KeyX: 'emp', KeyB: 'ballast', KeyG: 'beacon', Tab: 'chart',
+  KeyX: 'emp', KeyB: 'ballast', KeyG: 'beacon', KeyJ: 'jettison', Tab: 'chart',
   Digit1: 'balanced', Digit2: 'full', Digit3: 'stealth',
 };
 const presets = {
@@ -111,7 +111,8 @@ async function launch(mode, profileOverride = null) {
     cockpit.reset(sim.world);
     diveTransition = 1;
     renderer.setDiveTransition(1);
-    get('#dive-mode').textContent = mode === 'daily' ? '每日海沟 · ' + daily.dateKey : '自由航次 · STANDARD DIVE';
+    const seaLabel = snapshot.seaState?.zhName ? ' · ' + snapshot.seaState.zhName : '';
+    get('#dive-mode').textContent = (mode === 'daily' ? '每日海沟 · ' + daily.dateKey : '自由航次 · STANDARD DIVE') + seaLabel;
     setState('PLAYING');
     void canvas.getBoundingClientRect();
     const resized = renderer.resize();
@@ -182,6 +183,7 @@ function command(name, channel, value) {
   else if (name === 'emp') sim.triggerEmp();
   else if (name === 'ballast') sim.triggerBallastBlow();
   else if (name === 'beacon') sim.dropBeacon();
+  else if (name === 'jettison') sim.jettisonCargo(Number.isInteger(channel) ? channel : -1);
   else if (name === 'waypoint') sim.setNavWaypoint(channel, value);
   else if (name === 'clearWaypoint') sim.clearNavWaypoint();
   else if (name === 'chart') cockpit.toggleChart();

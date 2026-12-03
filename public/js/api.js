@@ -1,16 +1,17 @@
 import {
-  BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, clamp, evaluateBounties, getUpgradeStats, hullScarCount, scarsAfterDive,
+  BOUNTY_DEFS, DEFAULT_UPGRADES, LANDMARK_IDS, RELIC_DEFS, UPGRADE_DEFS, clamp, evaluateBounties, getUpgradeStats, hullScarCount, scarsAfterDive,
 } from './engine/constants.js';
 
 const storageKey = 'abyssal-echo.offline.v1';
 const relicIds = new Set(RELIC_DEFS.map(relic => relic.id));
+const landmarkIds = new Set(LANDMARK_IDS);
 const bountyIds = new Set(BOUNTY_DEFS.map(bounty => bounty.id));
 const repairRate = 0.45;
 const safetyRatio = 0.45;
 const decoyCost = 18;
 const freshProfile = () => ({
   credits: 80, upgrades: { ...DEFAULT_UPGRADES }, hull: 100, maxHull: 100, decoys: 3, maxDecoys: 3,
-  hullScars: 0, discoveredRelics: [], completedBounties: [], abyssalMaster: false,
+  hullScars: 0, discoveredRelics: [], discoveredLandmarks: [], completedBounties: [], abyssalMaster: false,
   totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
 });
 const freshStore = () => ({ profile: freshProfile(), dives: [], dailyLeaderboards: {} });
@@ -28,6 +29,8 @@ function migrateOfflineStore(saved) {
     ...freshProfile(), ...previous, hullScars: hullScarCount(previous.hullScars),
     upgrades: { ...DEFAULT_UPGRADES, ...previous.upgrades },
     discoveredRelics: Array.isArray(previous.discoveredRelics) ? previous.discoveredRelics : [],
+    discoveredLandmarks: Array.isArray(previous.discoveredLandmarks)
+      ? [...new Set(previous.discoveredLandmarks.filter(id => landmarkIds.has(id)))] : [],
     completedBounties: Array.isArray(previous.completedBounties)
       ? [...new Set(previous.completedBounties.filter(id => bountyIds.has(id)))] : [],
   };
@@ -175,20 +178,26 @@ export class AbyssApi extends EventTarget {
 
   completeDive(summary) {
     const { outcome, mode, seed, maxDepth, durationSec, creditsEarned, cargoCount, relicsFound,
-      causeOfLoss, hullRemaining, decoysUsed, telemetrySamples, vaultsBreached, alertsTriggered, choirHeartExtracted } = summary;
+      causeOfLoss, hullRemaining, decoysUsed, telemetrySamples, vaultsBreached, alertsTriggered,
+      choirHeartExtracted, landmarksDiscovered = [], veilUsed = false, seaStateId = 'calm_abyss' } = summary;
     const body = { outcome: outcome === 'ABORTED' ? 'DESTROYED' : outcome, mode, seed, maxDepth, durationSec,
       creditsEarned, cargoCount, relicsFound, causeOfLoss: outcome === 'ABORTED' ? 'DIVE_ABORTED' : causeOfLoss,
       hullRemaining, decoysUsed, telemetrySamples: telemetrySamples.slice(-180),
       breachesSustained: Math.trunc(clamp(summary.breachesSustained ?? 0, 0, 10000)),
       vaultsBreached: Math.trunc(clamp(vaultsBreached ?? 0, 0, 64)),
       alertsTriggered: Math.trunc(clamp(alertsTriggered ?? 0, 0, 10000)),
-      choirHeartExtracted: outcome === 'EXTRACTED' && choirHeartExtracted === true };
+      choirHeartExtracted: outcome === 'EXTRACTED' && choirHeartExtracted === true,
+      landmarksDiscovered: Array.isArray(landmarksDiscovered)
+        ? [...new Set(landmarksDiscovered.filter(id => landmarkIds.has(id)))] : [],
+      veilUsed: !!veilUsed,
+      seaStateId: typeof seaStateId === 'string' ? seaStateId : 'calm_abyss' };
     return this.request('dives/complete', body, store => {
       const { profile, dives } = store;
       const extracted = body.outcome === 'EXTRACTED';
       const diveRecord = { ...body, id: profile.totalDives + 1, timestamp: new Date().toISOString(),
         creditsEarned: extracted ? creditsEarned : 0,
-        relicsFound: extracted ? [...new Set(relicsFound.filter(id => relicIds.has(id)))] : [] };
+        relicsFound: extracted ? [...new Set(relicsFound.filter(id => relicIds.has(id)))] : [],
+        landmarksDiscovered: extracted ? body.landmarksDiscovered : [] };
       const newlyCompletedBounties = evaluateBounties(diveRecord).filter(id => !profile.completedBounties.includes(id));
       const bountyCredits = BOUNTY_DEFS.reduce((sum, { id, reward }) =>
         sum + (newlyCompletedBounties.includes(id) ? reward : 0), 0);
@@ -205,6 +214,7 @@ export class AbyssApi extends EventTarget {
       profile.decoys = preserveCondition ? clamp(profile.maxDecoys - diveRecord.decoysUsed, 0, profile.maxDecoys)
         : Math.max(1, Math.floor(profile.maxDecoys / 2));
       profile.discoveredRelics = [...new Set([...profile.discoveredRelics, ...diveRecord.relicsFound])];
+      profile.discoveredLandmarks = [...new Set([...(profile.discoveredLandmarks ?? []), ...diveRecord.landmarksDiscovered])];
       profile.totalExtracted = (profile.totalExtracted ?? 0) + Number(extracted);
       dives.unshift(diveRecord);
       dives.length = Math.min(dives.length, 40);

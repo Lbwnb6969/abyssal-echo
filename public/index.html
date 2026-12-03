@@ -81,6 +81,7 @@
             <span><kbd>X</kbd>EMP</span>
             <span><kbd>B</kbd>急吹</span>
             <span><kbd>G</kbd>浮标</span>
+            <span title="抛弃最低价值货物或点击货槽"><kbd>J</kbd>抛货</span>
             <span title="C 下沉 · V 上浮 · Shift+C 回中"><kbd>C/V</kbd>配平</span>
           </div>
         </section>
@@ -167,7 +168,10 @@
           <div class="upgrade-grid" id="upgrade-grid" aria-label="可改装系统"></div>
         </section>
         <section id="vault-pane" class="dock-pane vault-pane" role="tabpanel" aria-labelledby="tab-vault" hidden>
-          <div class="vault-panel panel"><h3>深渊遗物 <small>RELIC VAULT</small><span id="relic-count" class="mono"></span></h3><div class="relic-grid" id="relic-grid"></div></div>
+          <div class="vault-top-grid">
+            <div class="vault-panel panel"><h3>深渊遗物 <small>RELIC VAULT</small><span id="relic-count" class="mono"></span></h3><div class="relic-grid" id="relic-grid"></div></div>
+            <div class="monument-panel panel"><h3>海沟遗址 <small>MONUMENTS</small><span id="landmark-count" class="mono">0 / 4</span></h3><div class="landmark-grid" id="landmark-grid"></div></div>
+          </div>
           <div class="fauna-panel panel">
             <div class="fauna-plate"><img src="./assets/creature-plate.jpg" alt="淤泥潜猎者、伏特鳗群、盲眼回声利维坦与深渊拟态鮟鱇" width="1376" height="768"></div>
             <div class="fauna-notes">
@@ -177,6 +181,7 @@
                 <article><strong>伏特鳗群</strong><small>VOLTAIC EELS</small><p>负载 &gt;65% / 吸附耗电</p><p class="field-note">贴着舷窗游过的蓝光，正沿着母线找电。</p></article>
                 <article><strong>盲眼回声利维坦</strong><small>ECHOLOCATION LEVIATHAN</small><p>纯声盲猎 / 诱饵可引</p><p class="field-note">第一声低鸣是测距，第二声往往已在舷边。</p></article>
                 <article><strong>深渊拟态鮟鱇</strong><small>CRYSTALLINE MIMIC</small><p>伪装水晶 / 2级声呐识破</p><p class="field-note">如果水晶在黑暗里起伏，先给它一个声呐回波。</p></article>
+                <article class="fauna-wide"><strong>深渊管水母</strong><small>ABYSSAL SIPHONOPHORE · 460–1560m</small><p>静默藏身 -20dB / 强光快冲会灼伤</p><p class="field-note">关灯缓行钻进光帘，利维坦便听不见你的心跳。</p></article>
               </div>
             </div>
           </div>

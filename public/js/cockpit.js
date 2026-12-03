@@ -6,7 +6,13 @@ const keys = ['thrust', 'light', 'sonar', 'pump'];
 const samples = new Map([...SALVAGE_TYPES, ...RELIC_DEFS, CHOIR_HEART_DEF].map(def => [def.id, def]));
 const bearingColors = {
   sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', choir: '#ffe386', beacon: '#ffcf66', predator: '#ff384c',
-  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff',
+  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', veil: '#6be8c9',
+};
+const landmarkMessages = {
+  mooring_boom: ['母舰电文 // 发现系泊吊臂遗址 · 旧表层缆绳已断落', 'MOORING BOOM'],
+  geothermal_rig: ['黑匣子截获 // 废弃地热钻台 · 裂管仍在排放高温蒸流', 'GEOTHERMAL RIG'],
+  predecessor_b07: ['[B-07 黑匣子] …不要开灯…它在听我们的声呐…', 'SOS · B-07'],
+  choir_amphitheater: ['黑匣子截获 // 抵达圣咏环形剧场 · 谐波共振极强', 'CHOIR AMPHITHEATER'],
 };
 const depthMessages = [
   [350, '母舰电文 // 进入热泉峡谷 · 上升流可借力并掩蔽声噪', 'THERMAL VENT CANYON'],
@@ -280,7 +286,15 @@ class SonarChart {
     ctx.fillRect(0, 0, width, height);
     ctx.font = miniature ? '8px Consolas, monospace' : '11px Consolas, monospace';
     ctx.fillStyle = '#a8eddf';
-    ctx.fillText(miniature ? 'SONAR / LOCAL' : '声呐海图  /  SONAR CARTOGRAPHY', miniature ? 6 : left, miniature ? 10 : top - 17);
+    const seaTitle = snapshot.seaState?.zhName ? '声呐海图  /  ' + snapshot.seaState.zhName : '声呐海图  /  SONAR CARTOGRAPHY';
+    ctx.fillText(miniature ? 'SONAR / LOCAL' : seaTitle, miniature ? 6 : left, miniature ? 10 : top - 17);
+    if (!miniature) {
+      const exploredPct = Math.min(100, Math.round(snapshot.chartState.exploredCells.length / (this.world.cols * this.world.rows) * 100));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#89c7ba';
+      ctx.fillText('已探明 ' + exploredPct + '%', right, top - 17);
+      ctx.textAlign = 'left';
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(left, top, right - left, bottom - top);
@@ -340,8 +354,16 @@ class SonarChart {
     const dockX = px(DOCK_ZONE.x), dockY = Math.max(top + 7, py(DOCK_ZONE.y));
     if (py(DOCK_ZONE.y) >= top - 7) this.drawMark(ctx, 'dock', dockX, dockY, 5);
     if (!miniature) {
+      const dockText = '0m DOCK';
+      const dockW = ctx.measureText(dockText).width + 10;
+      const pillX = dockX + 8, pillY = Math.max(top + 2, dockY - 7);
+      ctx.fillStyle = 'rgba(7, 24, 30, 0.88)';
+      ctx.fillRect(pillX, pillY, dockW, 14);
+      ctx.strokeStyle = '#ffcf7566';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(pillX + 0.5, pillY + 0.5, dockW - 1, 13);
       ctx.fillStyle = '#ffcf75';
-      ctx.fillText('0m DOCK', dockX + 9, dockY + 3);
+      ctx.fillText(dockText, pillX + 5, pillY + 10.5);
     }
     const playerX = px(sub.x), playerY = py(sub.y);
     const length = miniature ? 8 : 18;
@@ -374,9 +396,19 @@ class SonarChart {
     for (const depth of [0, ...STRATA.map(layer => layer.maxDepth)]) {
       ctx.fillText(depth + 'm', left - 10, py(depth * PX_PER_METER) + 4);
     }
+    ctx.textAlign = 'right';
+    const crushLabel = '压溃 CRUSH ' + stats.crushDepth + 'm';
+    const crushW = ctx.measureText(crushLabel).width + 12;
+    const crushPillX = Math.max(left + 4, right - crushW - 6);
+    const crushPillY = clamp(crushY - 17, top + 4, bottom - 18);
+    ctx.fillStyle = 'rgba(18, 10, 16, 0.9)';
+    ctx.fillRect(crushPillX, crushPillY, crushW, 15);
+    ctx.strokeStyle = '#ff536a8c';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(crushPillX + 0.5, crushPillY + 0.5, crushW - 1, 14);
+    ctx.fillStyle = '#ff8b98';
+    ctx.fillText(crushLabel, crushPillX + crushW - 6, crushPillY + 11);
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#ff8693';
-    ctx.fillText('压溃 CRUSH ' + stats.crushDepth + 'm', right + 7, crushY + 4, width - right - 10);
     ctx.fillStyle = '#b9e3d7';
     ctx.fillText('B–09  /  ' + Math.round(sub.depthMeters) + 'm', left, bottom + 18);
     ctx.textAlign = 'right';
@@ -530,7 +562,9 @@ export class CockpitController {
 
     root.addEventListener('click', event => {
       const button = event.target.closest('[data-command]');
-      if (button) onCommand(button.dataset.command);
+      if (!button) return;
+      if (button.dataset.command === 'jettison') onCommand('jettison', Number(button.dataset.index));
+      else onCommand(button.dataset.command);
     });
     root.addEventListener('input', event => {
       if (event.target.dataset.channel) onCommand('power', event.target.dataset.channel, event.target.valueAsNumber);
@@ -556,6 +590,7 @@ export class CockpitController {
   toggleChart(open = this.chart.canvas.hidden) {
     this.chart.canvas.hidden = !open;
     this.chart.miniature.hidden = open;
+    this.root.classList.toggle('chart-open', open);
     this.chartButton.setAttribute('aria-expanded', String(open));
   }
 
@@ -570,9 +605,13 @@ export class CockpitController {
     else this.telexQueue.push({ message, caption });
   }
 
-  updateTelex(depth, time) {
+  updateTelex({ sub, stats, seaState, time }) {
+    if (seaState && time >= 0.4) {
+      this.queueTelex('sea_state', '母舰电文 // 海况：' + seaState.zhName + ' · ' + seaState.briefZh,
+        seaState.name.toUpperCase() + ' · 压溃 ' + stats.crushDepth + 'm');
+    }
     for (const [threshold, message, caption] of depthMessages) {
-      if (depth >= threshold) this.queueTelex(threshold, message, caption);
+      if (sub.depthMeters >= threshold) this.queueTelex(threshold, message, caption);
     }
     if (time >= this.telexUntil) {
       const item = this.telexQueue.shift();
@@ -590,8 +629,9 @@ export class CockpitController {
 
   handleEvents(events, time) {
     for (const e of events) {
-      if (e.type === 'LANDMARK_DISCOVERED' && e.kind === 'predecessor_b07') {
-        this.queueTelex(e.id, '[B-07 黑匣子] …不要开灯…它在听我们的声呐…', 'SOS · B-07', true);
+      if (e.type === 'LANDMARK_DISCOVERED' && Object.hasOwn(landmarkMessages, e.kind)) {
+        const [message, caption] = landmarkMessages[e.kind];
+        this.queueTelex(e.id, message, caption, true);
         this.telexUntil = time;
       }
       if (e.type === 'HARVEST_COMPLETE') {
@@ -604,6 +644,12 @@ export class CockpitController {
           this.queueTelex('choir', '黑匣子截获 // 圣咏核心入舱 · 母舰已为你点亮返航灯', 'CHOIR HEART ABOARD');
         }
       }
+      if (e.type === 'CARGO_JETTISONED') {
+        const def = samples.get(e.item?.typeId);
+        this.flash = { until: time + 2.2, text: '已抛弃 ' + (def?.zhName ?? e.item?.name ?? '货物') + ' · JETTISONED' };
+      }
+      if (e.type === 'SEISMIC_TREMOR') this.flash = { until: time + 3.0, text: '! 深渊微震 · 声学背景掩蔽 · SEISMIC TREMOR' };
+      if (e.type === 'SIPHONOPHORE_STING') this.flash = { until: time + 2.0, text: '! 管水母灼痛 · 关灯减速 [Q] · VEIL STING' };
       if (e.type === 'BREACH_SEALED') this.flash = { until: time + 1.7, text: '破口已焊合 · BREACH SEALED' };
       if (e.type === 'VAULT_BREACHED') this.queueTelex('vault', '母舰电文 // 首座密封舱已破拆 · 打捞通道开启', 'VAULT BREACHED');
       const tactical = {
@@ -635,6 +681,8 @@ export class CockpitController {
     this.root.classList.toggle('thermal-trip', thermalTrip);
     this.root.classList.toggle('overpressure', sub.crushRatio >= 0.85);
     this.root.classList.toggle('in-current', !!sub.inCurrent);
+    this.root.classList.toggle('in-veil', !!sub.inSiphonophore);
+    this.root.classList.toggle('seismic', (sub.seismicIntensity || 0) > 0.05);
   }
 
   updateCompass({ sub, stats, bearings, beacons, nodes, navWaypoint, chartState }, canDock) {
@@ -689,7 +737,7 @@ export class CockpitController {
     drawHydroscope(this.hydroscope, this.hydroContext, snapshot);
     this.updateCompass(snapshot, canDock);
     this.updateCabin(snapshot);
-    this.updateTelex(sub.depthMeters, time);
+    this.updateTelex(snapshot);
     const stress = clamp((sub.crushRatio - 0.85) * 9, 0, 3);
     this.depth.update(sub.depthMeters, dt, Math.sin(time * 57) * stress);
     this.noise.update(sub.noiseDb, dt);
@@ -744,8 +792,10 @@ export class CockpitController {
     else if (sub.crushRatio >= 0.85) alert = '! 逼近压溃深度 · PRESSURE';
     else if (sub.hull / stats.maxHull < 0.35) alert = '! 船体损伤 · CRITICAL HULL';
     else if (sub.oxygen < 20) alert = '! 氧气耗尽风险 · LOW O₂';
+    else if (sub.cutterBlockedFull) alert = '! 货舱已满 · 点击槽位或按 [J] 抛弃';
     else if (sub.cuttingVault) { alert = '正在切割密封舱 · CUTTING VAULT'; state = 'flash'; }
     else if (this.flash?.until > time) { alert = this.flash.text; state = 'flash'; }
+    else if (sub.inSiphonophore) { alert = '管水母静默帷幕 · -20 dB 声噪掩蔽'; state = 'quiet'; }
     else if (sub.inVent) { alert = '热泉上升流 · THERMAL PLUME'; state = 'flash'; }
     else if (sub.inCurrent) { alert = '进入深渊洋流 · ABYSSAL CURRENT'; state = 'quiet'; }
     else if (sub.silentRunning) { alert = '静默潜航中 · SILENT RUNNING'; state = 'quiet'; }
@@ -759,15 +809,18 @@ export class CockpitController {
     this.cargoSignature = signature;
     this.cargo.replaceChildren();
     for (let i = 0; i < capacity; i++) {
-      const slot = document.createElement('span');
-      slot.className = 'cargo-slot';
       const item = cargo[i];
+      const slot = document.createElement(item ? 'button' : 'span');
+      slot.className = 'cargo-slot';
       if (item) {
         const def = samples.get(item.typeId);
+        slot.type = 'button';
+        slot.dataset.command = 'jettison';
+        slot.dataset.index = String(i);
         slot.style.setProperty('--gem', def?.color ?? '#eacc79');
         slot.classList.add('filled');
-        slot.title = (def?.zhName ?? item.name) + ' · ' + item.value + ' CR';
-        slot.setAttribute('aria-label', slot.title);
+        slot.title = (def?.zhName ?? item.name) + ' · ' + item.value + ' CR（点击或按 J 抛弃）';
+        slot.setAttribute('aria-label', '抛弃 ' + slot.title);
       }
       this.cargo.append(slot);
     }
