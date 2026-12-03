@@ -50,6 +50,20 @@ export class AbyssAudioEngine {
     this.machinery.connect(this.master);
     this.hydrophone = ctx.createGain();
     this.hydrophone.connect(this.master);
+    this.cavern = ctx.createDelay(0.6);
+    this.cavern.delayTime.value = 0.12;
+    this.reflections = ctx.createGain();
+    this.reflections.gain.value = 0.25;
+    this.wet = ctx.createGain();
+    this.wet.gain.value = 0.2;
+    this.damping = this.filter('lowpass', 2100);
+    this.hydrophone.connect(this.cavern).connect(this.damping);
+    this.damping.connect(this.reflections).connect(this.cavern);
+    this.damping.connect(this.wet).connect(this.master);
+    this.sosBus = ctx.createStereoPanner?.() ?? ctx.createGain();
+    this.sosBus.connect(this.hydrophone);
+    this.sos = this.layer('sine', 'lowpass', 1200, 0.7, this.sosBus);
+    this.sos.source.frequency.value = 732;
     this.drone = this.layer('triangle', 'lowpass', 85, 0.7, this.machinery);
     this.drive = this.layer('noise', 'bandpass', 350, 0.85, this.machinery);
     this.rush = this.layer('noise', 'highpass', 1750);
@@ -67,6 +81,7 @@ export class AbyssAudioEngine {
   spatialBus() {
     const bus = this.ctx.createStereoPanner?.() ?? this.ctx.createGain();
     bus.connect(this.master);
+    bus.connect(this.cavern);
     return bus;
   }
 
@@ -138,6 +153,14 @@ export class AbyssAudioEngine {
     const depth = clamp(sub.depthMeters / 1650, 0, 1);
     const stress = clamp(sub.crushRatio, 0, 1.5);
     const set = (parameter, value, tau = 0.085) => parameter.setTargetAtTime(value, now, tau);
+    const room = clamp((sub.cavernClearance - sub.radius) / 215, 0, 1);
+    set(this.cavern.delayTime, 0.047 + 0.30 * room, 0.35);
+    set(this.reflections.gain, 0.2 + 0.34 * room, 0.35);
+    set(this.damping.frequency, 3400 - 2200 * room, 0.35);
+    set(this.wet.gain, 0.17 + 0.13 * room, 0.35);
+    const sos = bearings.find(b => b.kind === 'sos');
+    if (sos && this.sosBus.pan) set(this.sosBus.pan, Math.cos(sos.angle) * 0.85, 0.08);
+    set(this.sos.gain.gain, sos?.pulse ? 0.105 * sos.strength : 0, 0.012);
     set(this.drone.source.frequency, 47 - depth * 19 + Math.sin(time * 1.4) * stress * 1.8);
     set(this.drone.filter.frequency, 100 - depth * 42 + stress * 20);
     set(this.machinery.frequency, sub.silentRunning ? 95 : 2200, 0.24);
@@ -277,7 +300,7 @@ export class AbyssAudioEngine {
     for (const event of events) {
       switch (event.type) {
         case 'SONAR_PING':
-          this.tone(1360, 1140, 0.68, 0.29, 'sine', 0, { band: 1270, q: 12 });
+          this.tone(1360, 1140, 0.68, 0.29, 'sine', 0, { band: 1270, q: 12, output: this.hydrophone });
           this.tone(2580, 2220, 0.27, 0.07, 'triangle');
           break;
         case 'SONAR_ECHO_RETURN': {

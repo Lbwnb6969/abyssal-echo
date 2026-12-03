@@ -1,10 +1,14 @@
 import { clamp } from './constants.js';
 import { segmentFraction } from './terrain.js';
 
+// One Morse unit per dot, three per dash, seven between transmissions.
+const SOS_UNITS = '10101' + '000' + '11101110111' + '000' + '10101' + '0000000';
+export const sosPulseAt = time => SOS_UNITS[Math.floor(time / 0.14 + 1e-8) % SOS_UNITS.length] === '1';
+
 const ECHO_LIFE = 4.8;
 export function createAcousticsState() {
   return { waves: [], echoSegments: [], echoBlips: [], bearings: [], noiseEvents: [], events: [],
-    leviathanWaves: [], noiseHistory: [], cooldown: 0, pingSpike: 0, sequence: 0 };
+    listenTime: 0, leviathanWaves: [], noiseHistory: [], cooldown: 0, pingSpike: 0, sequence: 0 };
 }
 
 export function emitLeviathanWave(acoustics, x, y) {
@@ -30,6 +34,8 @@ export function triggerSonarPing(acoustics, sub, stats, world) {
     add(s, 'terrain', s.x1 + t * (s.x2 - s.x1) - x, s.y1 + t * (s.y2 - s.y1) - y);
   }
   for (const node of world.nodes) if (!node.harvested) add(node, node.kind, node.x - x, node.y - y);
+  for (const landmark of world.landmarks ?? []) add(landmark, 'landmark', landmark.x - x, landmark.y - y);
+  for (const vent of world.vents ?? []) add(vent, 'vent', vent.x - x, vent.y - y);
   for (const wreck of world.wrecks) add(wreck, 'wreck', wreck.x - x, wreck.y - y);
   for (const v of world.vaults ?? []) if (!v.opened) add(v, 'vault', v.x - x, v.y - y);
   for (const b of sub.activeBeacons ?? []) add(b, 'beacon', b.x - x, b.y - y);
@@ -92,13 +98,15 @@ export function receivedDb(db, distance) {
   return db - 20 * Math.log10(1 + distance / 24) - distance * 0.012;
 }
 
-function listen(sub, world, creatures, decoys) {
+function listen(sub, world, creatures, decoys, time) {
   const bearings = [];
-  function source(obj, range, kind, label) {
+  function source(obj, range, kind, label, details = {}) {
     const dx = obj.x - sub.x, dy = obj.y - sub.y, distance = Math.hypot(dx, dy);
     const reach = range * (sub.silentRunning ? 1.5 : 1);
-    if (distance <= reach) bearings.push({ angle: Math.atan2(dy, dx), strength: 1 - distance / reach, kind, distance, label });
+    if (distance <= reach) bearings.push({ angle: Math.atan2(dy, dx), strength: 1 - distance / reach, kind, distance, label, ...details });
   }
+  const wreck = world.landmarks?.find(l => l.kind === 'predecessor_b07');
+  if (wreck) source(wreck, 850, 'sos', 'B-07 · ... --- ...', { pulse: sosPulseAt(time) });
   for (const vent of world.vents) source(vent, 580, 'vent', 'Thermal vent');
   for (const n of world.nodes) if (n.kind === 'relic' && !n.harvested) source(n, 360, 'relic', n.name);
   for (const n of world.nodes) if (n.kind === 'choir_heart' && !n.harvested) source(n, 900, 'choir', 'Abyssal Choir');
@@ -133,7 +141,8 @@ export function stepAcoustics(ac, sub, world, creatures, decoys, stats, env, dt)
   sub.continuousNoiseDb = clamp(db - (env.ventMaskDb ?? 0), 0, 130);
   sub.noiseDb = sub.continuousNoiseDb;
   if (ac.pingSpike > 0) sub.noiseDb = Math.max(sub.noiseDb, 118 - (env.ventMaskDb ?? 0));
-  ac.bearings = listen(sub, world, creatures, decoys);
+  ac.listenTime += dt;
+  ac.bearings = listen(sub, world, creatures, decoys, ac.listenTime);
   ac.noiseHistory.push({ db: sub.noiseDb, spike: ac.pingSpike > 0 ? 1 : 0,
     predator: ac.bearings.some(b => b.kind === 'leviathan_ping') ? 1 : 0 });
   if (ac.noiseHistory.length > 64) ac.noiseHistory.shift();

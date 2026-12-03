@@ -1,12 +1,15 @@
 import { DOCK_ZONE, STRATA, clamp, getStratumAtDepth } from './engine/constants.js';
 
+import { ventStrengthAt } from './engine/physics.js';
+import { sosPulseAt } from './engine/acoustics.js';
+
 const TAU = Math.PI * 2;
 const fract = n => n - Math.floor(n);
 const grain = (x, y) => fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453);
 const mix = (a, b, t) => a + (b - a) * t;
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const water = STRATA.map(s => ({ ...s, top: rgb(s.waterTop), bottom: rgb(s.waterBottom) }));
-const hydrophones = { vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
+const hydrophones = { sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
   leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', beacon: '#ffcf66', choir: '#ffe68c' };
 const echoColors = { relic: '#ffe28d', choir_heart: hydrophones.choir, vault: '#dbac6c', beacon: hydrophones.beacon };
 
@@ -170,7 +173,9 @@ export class AbyssRenderer {
     for (const c of snapshot.currents ?? []) {
       if (this.visible(c, Math.max(c.width, c.height) / 2)) this.current(ctx, c, sub, time);
     }
-    for (const v of vents) if (this.visible(v, 140, v.plumeHeight + 40)) this.vent(ctx, v, time);
+    this.plumes = vents.filter(v => this.visible(v, 140, v.plumeHeight + 40));
+    for (const v of this.plumes) this.vent(ctx, v, time);
+    for (const site of snapshot.landmarks) if (this.visible(site, site.radius)) this.landmark(ctx, site, time);
     for (const w of wrecks) if (this.visible(w, 120)) this.wreck(ctx, w);
     for (const f of flora) if (this.visible(f, 65)) this.flora(ctx, f, time);
     this.terrain(ctx, sim.world, snapshot.stratum);
@@ -276,6 +281,88 @@ export class AbyssRenderer {
     glow(ctx, 0, -6, width * 0.67, '#ffae6bbe', '#df4d283d', '#ff662200');
     line(ctx, '#451b1b', 7, [-23, 1], [-14, -5], [-7, -2], [4, -8], [13, -3], [24, -4]);
     line(ctx, '#ffc176', 2, [-23, 0], [-14, -5], [-7, -2], [4, -8], [13, -3], [23, -4]);
+    ctx.restore();
+  }
+
+  landmark(ctx, site, t) {
+    ctx.save();
+    ctx.translate(site.x, site.y);
+    ctx.rotate(site.angle);
+    const spar = (a, b, width = 5) => {
+      line(ctx, '#18272a', width + 3, a, b);
+      line(ctx, '#7e6547', width, a, b);
+      line(ctx, '#b9a374', 0.9, [a[0] - 1, a[1] - 1], [b[0] - 1, b[1] - 1]);
+    };
+    if (site.kind === 'mooring_boom') {
+      shape(ctx, '#3a4642', [-52, 65], [-18, 69], [-12, 86], [-47, 84]);
+      spar([-37, 69], [-31, 18], 10);
+      spar([-32, 20], [62, -56], 6);
+      spar([-41, 10], [62, -56], 4);
+      for (let i = 0; i < 7; i++) {
+        const x = -36 + i * 13, y = 14 - i * 10;
+        line(ctx, '#95907c', 1.6, [x - 2, y - 5], [x + 10, y - 4], [x + 11, y - 14]);
+      }
+      circle(ctx, -32, 16, 11, '#4e5146', '#b09866', 2);
+      circle(ctx, 62, -56, 6, '#253940', '#a79470', 2);
+      const sway = 7 * Math.sin(t * 0.85 + site.x);
+      ctx.beginPath();
+      ctx.moveTo(63, -52);
+      ctx.quadraticCurveTo(61 + sway, -32, 60 + sway, -8);
+      ctx.strokeStyle = '#b6afa0';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+      for (let i = -1; i <= 1; i++) line(ctx, '#abaab1', 0.9, [60 + sway, -9], [60 + sway + i * 4, -3 + i]);
+    } else if (site.kind === 'geothermal_rig') {
+      for (const side of [-1, 1]) {
+        spar([side * 52, 52], [side * 30 - 11, -42], 6);
+        spar([side * 40, 22], [-side * 30 - 8, -32], 3);
+        shape(ctx, '#495345', [side * 52 - 7, 49], [side * 52 + 6, 49], [side * 52 + 4, 57]);
+      }
+      spar([-43, -43], [42, -29], 7);
+      for (let i = 0; i < 3; i++) {
+        const x = -24 + i * 14;
+        const pipe = [[x - 3, 49], [x - 4, 15], [x + 8, 6], [x + 9, -28]];
+        line(ctx, '#4c3626', 7, ...pipe);
+        line(ctx, '#b17740', 4, ...pipe);
+        line(ctx, '#ffb358', 1.6, [x - 1, 24], [x - 5, 19], [x, 16]);
+      }
+      const flash = Math.sin(t * 4.7) > 0.92 || Math.sin(t * 4.7 + 0.82) > 0.98;
+      glow(ctx, 36, -35, flash ? 21 : 8, flash ? '#ffd69cc9' : '#a66b4055', '#fc782322');
+      circle(ctx, 36, -35, 3.2, flash ? '#fff0b2' : '#8e492e');
+    } else if (site.kind === 'predecessor_b07') {
+      spar([-39, 21], [-19, 27], 4);
+      spar([20, 25], [40, 17], 4);
+      ellipse(ctx, -2, 0, 42, 24, '#263739', -0.18);
+      shape(ctx, '#706345', [-40, 9], [-38, -7], [-19, -22], [-2, -16], [11, -23], [35, -18], [41, -2], [25, 14], [8, 22], [-16, 22]);
+      for (const x of [-28, -17, 16, 26]) {
+        line(ctx, '#333c36', 2.5, [x, -13], [x - 3, 3], [x + 2, 14]);
+        bolt(ctx, x - 2, 9, 1.4);
+      }
+      circle(ctx, -9, -1, 12, '#222e30', '#af9663', 2.6);
+      line(ctx, '#a4c0af', 1, [-16, -10], [-10, -3], [-12, 1], [-5, 7]);
+      line(ctx, '#241f21', 2.3, [8, -20], [2, -8], [8, -3], [3, 5]);
+      ctx.font = 'bold 8px monospace';
+      ctx.fillStyle = '#dfd2a8';
+      ctx.fillText('B-07', 10, 7);
+      if (sosPulseAt(t)) glow(ctx, 27, -13, 13, '#ffe0b8', '#db725653');
+    } else {
+      // Broken voussoirs retain the pointed outline; the core sits between the piers.
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 7; i++) {
+          const y = 61 - i * 15;
+          const x = side * (51 - Math.max(0, i - 3) ** 1.6 * 4.5);
+          const next = side * (51 - Math.max(0, i - 2) ** 1.6 * 4.5);
+          shape(ctx, i % 2 ? '#414451' : '#54505a', [x - 7, y], [x + 8, y - 1],
+            [next + 6, y - 14], [next - 6, y - 12]);
+          line(ctx, '#a38b83', 1.2, [x - side * 6, y - 1], [next - side * 5, y - 13]);
+        }
+        const flicker = 0.45 + 0.2 * Math.sin(t * 0.9 + side);
+        ctx.globalAlpha = flicker;
+        line(ctx, '#d19be5', 1.8, [side * 50, 34], [side * 47, 14], [side * 51, 8], [side * 48, -13]);
+        ctx.globalAlpha = 1;
+      }
+      shape(ctx, '#746371', [-5, -49], [3, -54], [7, -43], [0, -38]);
+    }
     ctx.restore();
   }
 
@@ -951,6 +1038,15 @@ export class AbyssRenderer {
     line(ctx, '#ffedc288', 1, [-7, -4], [-6, -7], [-1, -8]);
     line(ctx, '#60382199', 0.8, [-1.5, -10], [-1.5, 6]);
     line(ctx, '#60382199', 0.8, [-10, -0.5], [7, -0.5]);
+    for (let i = 0; i < sub.hullScars; i++) {
+      ctx.save();
+      ctx.rotate(1.3 + i * TAU / 6);
+      shape(ctx, '#b18b53', [12, -3.5], [18.5, -4.5], [19.8, 2.7], [13, 4.3]);
+      line(ctx, '#e5bf79', 0.85, [12, -3.5], [13, 4.3], [19.8, 2.7]);
+      bolt(ctx, 15, -1.9, 0.9);
+      bolt(ctx, 17.3, 1.5, 0.9);
+      ctx.restore();
+    }
     ctx.restore(); // The independent turret tracks the world-space bearing.
     ctx.save();
     ctx.rotate(a);
@@ -1068,6 +1164,11 @@ export class AbyssRenderer {
     if (this.visible(DOCK_ZONE, 170)) {
       for (const off of [-68, 68]) lamps.push({ x: DOCK_ZONE.x + off, y: DOCK_ZONE.y + 10, r: 104, inner: 0.68, outer: 0.32, color: '255,165,69' });
     }
+    for (const site of snapshot.landmarks) if (this.visible(site, site.radius)) {
+      const amber = site.kind === 'geothermal_rig';
+      lamps.push({ x: site.x, y: site.y, r: site.radius * 1.6, inner: amber ? 0.75 : 0.55, outer: 0.37,
+        color: amber ? '236,138,63' : site.kind === 'choir_amphitheater' ? '166,130,221' : '111,159,166' });
+    }
     for (const v of vents) if (this.visible(v, 142)) lamps.push({ x: v.x, y: v.y - 14, r: 112, inner: 0.97, outer: 0.53, color: '255,102,38' });
     for (const n of nodes) if (!n.harvested && n.kind === 'relic' && this.visible(n, 65)) {
       lamps.push({ x: n.x, y: n.y, r: 53, inner: 0.92, outer: 0.57 + Math.sin(time * 3) * 0.13, color: '255,191,71' });
@@ -1106,11 +1207,24 @@ export class AbyssRenderer {
       ctx.fillStyle = beam;
       ctx.fill();
       const { aimAngle, halfAngle, range } = lightState;
+      const thermal = this.plumes.filter(v => Math.hypot(v.x - sub.x, v.y - sub.y) <= range + v.plumeHeight + v.width);
       for (let i = 0; i < 8; i++) {
         const a = aimAngle + halfAngle * ((i + 0.5) / 4 - 1 + Math.sin(time * 0.53 + i) * 0.042);
         const spread = 0.012 + 0.015 * grain(i, 3);
         ctx.globalAlpha = 0.2 + 0.11 * Math.sin(time * 0.8 + i);
-        shape(ctx, beam, [sub.x, sub.y], [sub.x + range * Math.cos(a - spread), sub.y + range * Math.sin(a - spread)],
+        if (thermal.length) {
+          ctx.beginPath();
+          ctx.moveTo(sub.x, sub.y);
+          const steps = Math.ceil(range / 22);
+          for (const side of [-1, 1]) for (let j = 0; j < steps; j++) {
+            const distance = range * (side < 0 ? j + 1 : steps - j) / steps;
+            const x = sub.x + distance * Math.cos(a + side * spread), y = sub.y + distance * Math.sin(a + side * spread);
+            ctx.lineTo(x + this.shimmer(thermal, x, y, time), y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = beam;
+          ctx.fill();
+        } else shape(ctx, beam, [sub.x, sub.y], [sub.x + range * Math.cos(a - spread), sub.y + range * Math.sin(a - spread)],
           [sub.x + range * Math.cos(a + spread), sub.y + range * Math.sin(a + spread)]);
       }
       this.specular(ctx, sub, lightState, time);
@@ -1195,6 +1309,12 @@ export class AbyssRenderer {
     ctx.restore();
   }
 
+  shimmer(plumes, x, y, t) {
+    let offset = 0;
+    for (const vent of plumes) offset += ventStrengthAt(vent, x, y) * 3.8 * Math.sin(y * 0.12 + t * 5 + vent.x);
+    return offset;
+  }
+
   sonar(ctx, snapshot) {
     const { sonarWaves, echoes, creatures, time } = snapshot;
     ctx.globalCompositeOperation = 'lighter';
@@ -1209,8 +1329,10 @@ export class AbyssRenderer {
     for (const s of echoes.echoSegments) {
       if (Math.max(s.x1, s.x2) < b.left || Math.min(s.x1, s.x2) > b.right || s.y2 < b.top || s.y1 > b.bottom) continue;
       const path = bands[Math.round(clamp(s.alpha, 0, 1) * 8)];
-      path.moveTo(s.x1, s.y1);
-      path.lineTo(s.x2, s.y2);
+      const x = (s.x1 + s.x2) / 2, y = (s.y1 + s.y2) / 2;
+      path.moveTo(s.x1 + this.shimmer(this.plumes, s.x1, s.y1, time), s.y1);
+      if (this.plumes.length) path.lineTo(x + this.shimmer(this.plumes, x, y, time), y);
+      path.lineTo(s.x2 + this.shimmer(this.plumes, s.x2, s.y2, time), s.y2);
     }
     for (let i = 1; i < bands.length; i++) {
       ctx.globalAlpha = i / 8;

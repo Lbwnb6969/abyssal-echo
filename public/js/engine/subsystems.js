@@ -14,6 +14,7 @@ export function createSubmarineState(upgrades = {}, overrides = {}) {
     ballastCharges: stats.ballastCharges, ballastBoostTimer: 0, empCooldown: 0, empWaves: [],
     beacons: 3, activeBeacons: [], vaultsBreached: 0, alertsTriggered: 0, choirHeartExtracted: false,
     inCurrent: false, currentVx: 0, currentVy: 0, cuttingVault: false,
+    buoyancyTrim: 0, hullScars: 0, cavernClearance: 0,
     tilt: 0, bilgeSlosh: 0, cabinPower: 1, reelingLoot: [],
     depthMeters: 12, pressureBar: 2.2, crushRatio: 12 / stats.crushDepth,
     throttle: 0, thrustResponse: 1, totalLoad: 0, powerDraw: 0, noiseDb: 5, continuousNoiseDb: 5, scrapeIntensity: 0,

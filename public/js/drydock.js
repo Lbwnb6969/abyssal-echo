@@ -263,7 +263,7 @@ export class DrydockController {
     this.masterSeal.hidden = profile.abyssalMaster !== true;
     const stats = profile.stats ?? getUpgradeStats(profile.upgrades);
     this.condition.replaceChildren(
-      textCell('船体 HULL  ' + Math.ceil(profile.hull) + '/' + profile.maxHull, 'mono'),
+      textCell('船体 HULL  ' + Math.ceil(profile.hull) + '/' + profile.maxHull + (profile.hullScars ? ' · 焊补 ' + profile.hullScars : ''), 'mono'),
       textCell('诱饵 DECOYS  ' + profile.decoys + '/' + profile.maxDecoys, 'mono'),
       textCell('压载急吹 BALLAST ' + stats.ballastCharges, 'mono'),
     );
@@ -295,7 +295,7 @@ export class DrydockController {
     const costs = serviceCosts(profile);
     for (const button of this.services) {
       const action = button.dataset.service;
-      button.disabled = this.busy || costs[action] === 0;
+      button.disabled = this.busy || (costs[action] === 0 && !(action !== 'restock' && profile.hullScars));
       const cost = costs[action] ? costs[action] + ' CR' : '';
       button.dataset.costLabel = cost;
       button.title = cost;

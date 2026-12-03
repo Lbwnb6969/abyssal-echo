@@ -62,7 +62,8 @@ export function stepSubmarinePhysics(sub, world, input, stats, env, dt) {
   const { currentVx, currentVy, inCurrent } = currentAt(world, sub.x, sub.y);
   Object.assign(sub, { inCurrent, currentVx, currentVy });
   ax += currentVx;
-  ay += currentVy;
+  // Cargo displaces no additional water inside the pressure hull.
+  ay += currentVy + 140 * sub.buoyancyTrim + 90 * sub.cargoMass / mass;
   const boostTime = Math.min(sub.ballastBoostTimer, dt);
   sub.ballastBoostTimer = Math.max(0, sub.ballastBoostTimer - dt);
   let ventHeatRate = 0, ventMaskDb = 0, inVent = false;

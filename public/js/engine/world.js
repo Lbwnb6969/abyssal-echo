@@ -125,6 +125,19 @@ export function generateWorld(seed = 0) {
   });
   const used = new Set();
   const nodeRows = Array.from({ length: rows }, () => []);
+  // Seat the monument's full disk against a wall facing into navigable water.
+  // Its local +Y points toward the anchoring cliff, even along vertical faults.
+  function monumentSeat(s, radius) {
+    const x = (s.x1 + s.x2) / 2 + s.nx * (radius + 2);
+    const y = (s.y1 + s.y2) / 2 + s.ny * (radius + 2);
+    return { x, y, radius, angle: Math.atan2(s.nx, -s.ny) };
+  }
+  function suitableSeats(pool, radius, low, high) {
+    return pool.filter(s => {
+      const p = monumentSeat(s, radius);
+      return p.y >= low * PX_PER_METER && p.y <= high * PX_PER_METER && !sampleCollision(p.x, p.y, radius).collided;
+    });
+  }
   function anchor(pool, minDepth, maxDepth, clearance = 0, alcove = false) {
     const candidates = [];
     const preferred = [];
@@ -147,6 +160,7 @@ export function generateWorld(seed = 0) {
     }
     const choices = preferred.length ? preferred : candidates;
     const point = choices[Math.floor(rng() * choices.length)];
+    if (!point) return null;
     used.add(point.s);
     return point;
   }
@@ -163,10 +177,13 @@ export function generateWorld(seed = 0) {
   }
   function place(def, kind, min = def.minDepth, max = def.maxDepth, pool = faces) {
     const radius = def.radius ?? 12;
-    const { x, y } = anchor(pool, min, max, radius + 2, kind === 'relic' || def.value >= 150);
+    const point = anchor(pool, min, max, radius + 2, kind === 'relic' || def.value >= 150);
+    if (!point) return null;
+    const { x, y } = point;
     nodes.push({ ...def, id: kind === 'choir_heart' ? 'choir-heart-0' : kind + '-' + nodes.length, typeId: def.id, kind, x, y, radius,
       mineTime: def.mineTime ?? 2.8, mineProgress: 0, harvested: false, isMimic: false });
     nodeRows[Math.floor(y / cellSize)].push(nodes.at(-1));
+    return point.s;
   }
   const count = 55 + Math.floor(rng() * 20);
   for (let i = 0; i < count; i++) {
@@ -176,18 +193,44 @@ export function generateWorld(seed = 0) {
   }
   for (const def of RELIC_DEFS) place(def, 'relic');
   const chamberFaces = faces.filter(s => Math.hypot((s.x1 + s.x2)/2 - deepestChamber.x, (s.y1 + s.y2)/2 - deepestChamber.y) < 320);
-  place(CHOIR_HEART_DEF, 'choir_heart', 1480, 1620, chamberFaces);
+  const choirSeats = suitableSeats(chamberFaces, 88, 1480, 1620);
+  const choirFace = place(CHOIR_HEART_DEF, 'choir_heart', 1480, 1620, choirSeats)
+    ?? place(CHOIR_HEART_DEF, 'choir_heart', 1480, 1620, suitableSeats(faces, 88, 1480, 1620));
+  const landmarks = [];
+  function monument(kind, seat, targetId = null) {
+    landmarks.push({ id: kind, kind, ...seat, targetId });
+  }
+  for (const [kind, low, high, radius] of [['mooring_boom', 180, 300, 98], ['geothermal_rig', 500, 680, 79]]) {
+    const seats = suitableSeats(faces, radius, low, high);
+    const seat = seats[Math.floor(rng() * seats.length)];
+    monument(kind, monumentSeat(seat, radius));
+  }
+  // Keep the black-box hull beside its hatch so the wheel remains visible and cuttable.
+  const wreckSeats = new Map();
+  for (const face of suitableSeats(faces, 55, 920, 1120)) {
+    const base = monumentSeat(face, 55);
+    for (const along of [80, -80]) {
+      const x = base.x - face.ny * along, y = base.y + face.nx * along;
+      if (y >= 9200 && y <= 11200 && !sampleCollision(x, y, base.radius).collided) {
+        wreckSeats.set(face, { ...base, x, y });
+        break;
+      }
+    }
+  }
   const vaults = [], currents = [];
   for (let i = 0; i < 8; i++) {
     const min = 70 + 190 * i;
     const vault = { id: 'vault-' + i, radius: 22, cutProgress: 0, cutTime: 3.2, opened: false,
       lootTier: 1 + Math.floor(i / 2), rewardCount: 2 + Math.floor(rng() * 2) };
+    const seats = i === 5 ? [...wreckSeats.keys()] : faces;
+    let point;
     do {
-      const point = anchor(faces, min, min + 175, 24, true);
+      point = anchor(seats, min, i === 5 ? 1120 : min + 175, 24, true);
       vault.x = point.x;
       vault.y = point.y;
     } while (vaultSalvage({ ...terrain, cols, rows, cellSize, nodes }, vault).length < vault.rewardCount);
     vaults.push(vault);
+    if (i === 5) monument('predecessor_b07', wreckSeats.get(point.s), vault.id);
     nodeRows[Math.floor(vault.y / cellSize)].push(vault);
   }
   for (let i = 0; i < 12; i++) {
@@ -210,5 +253,6 @@ export function generateWorld(seed = 0) {
     flora.push({ x: (s.x1 + s.x2) / 2, y: (s.y1 + s.y2) / 2, nx: s.nx, ny: s.ny,
       kind: s.ny < -0.7 ? 'kelp' : 'coral', scale: 0.4 + rng(), phase: rng() * Math.PI * 2 });
   }
-  return { seed, width, height, cellSize, cols, rows, grid, ...terrain, currents, vaults, vents, nodes, wrecks, flora, spawnPoint: { x: 1200, y: 120 } };
+  monument('choir_amphitheater', monumentSeat(choirFace, 88), 'choir-heart-0');
+  return { seed, width, height, cellSize, cols, rows, grid, ...terrain, landmarks, currents, vaults, vents, nodes, wrecks, flora, spawnPoint: { x: 1200, y: 120 } };
 }

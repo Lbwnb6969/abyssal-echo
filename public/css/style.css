@@ -321,7 +321,7 @@ button kbd, .scope-footer kbd {
 }
 .in-current .scope-indicator .led { background: #81d6e5; }
 .sonar-chart, .sonar-mini { position: absolute; z-index: 1; display: block; pointer-events: none; }
-.sonar-chart { inset: 0; width: 100%; height: 100%; }
+.sonar-chart { pointer-events: auto; cursor: crosshair; touch-action: none; inset: 0; width: 100%; height: 100%; }
 .sonar-mini {
   right: 15px;
   bottom: 14px;
@@ -381,6 +381,7 @@ button kbd, .scope-footer kbd {
 }
 .rim-pip.return-urgent { --pip-color: #ffdf8c; background: #3a2711ef; box-shadow: 0 0 12px #ffd2646b; }
 .buoy-pip { --pip-color: #ffcf66; }
+.waypoint-pip { --pip-color: #ffd782; }
 .choir-pip { --pip-color: #e6bafa; }
 .scope-footer { justify-content: center; gap: clamp(4px, 1.05vw, 20px); padding: 2px 0 0; color: #e0cbaa; font-size: clamp(8px, .88vw, 14px); white-space: nowrap; }
 .scope-footer kbd { font-size: .79em; margin-right: 3px; }

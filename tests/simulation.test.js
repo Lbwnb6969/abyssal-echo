@@ -5,7 +5,7 @@ import { CREATURE_TYPES, DEFAULT_UPGRADES, DOCK_ZONE, FIXED_DT as dt, RELIC_DEFS
 import { generateWorld } from '../public/js/engine/world.js';
 import { stepSubmarinePhysics } from '../public/js/engine/physics.js';
 import { computeFloodlightPolygon, isPointInFloodlight } from '../public/js/engine/lighting.js';
-import { createAcousticsState, stepAcoustics, triggerSonarPing } from '../public/js/engine/acoustics.js';
+import { createAcousticsState, stepAcoustics, triggerSonarPing, sosPulseAt } from '../public/js/engine/acoustics.js';
 import { contourField } from '../public/js/engine/terrain.js';
 import { createSubmarineState, stepSubsystems } from '../public/js/engine/subsystems.js';
 import { spawnEcology, stepEcology } from '../public/js/engine/ecology.js';
@@ -42,6 +42,10 @@ function reachableDepth(w) {
       visited[j] = 1;
       queue.push(j);
     }
+  }
+  for (const site of w.landmarks) {
+    const cell = Math.floor(site.y / w.cellSize) * w.cols + Math.floor(site.x / w.cellSize);
+    assert.ok(visited[cell], site.id + ' unreachable from dock on seed ' + w.seed);
   }
   return deepest;
 }
@@ -826,4 +830,133 @@ test('saddle cells resolve both topologies and sonar measures perpendicular dist
   assert.equal(ac.echoSegments.length, 0);
   stepAcoustics(ac, sub, world, [], [], stats, {}, dt);
   assert.equal(ac.echoSegments.length, 1);
+});
+
+test('all four seeded monuments fit navigable water and frame real salvage', () => {
+  const expected = [['mooring_boom', 180, 300], ['geothermal_rig', 500, 680],
+    ['predecessor_b07', 920, 1120], ['choir_amphitheater', 1480, 1620]];
+  for (const seed of [5, 91, 153, 'monuments']) {
+    const world = generateWorld(seed);
+    assert.deepEqual(world.landmarks, generateWorld(seed).landmarks);
+    assert.ok(reachableDepth(world) > 1610);
+    assert.deepEqual(world.landmarks.map(l => l.kind), expected.map(e => e[0]));
+    for (const [index, site] of world.landmarks.entries()) {
+      const [, low, high] = expected[index];
+      assert.ok(site.y >= low * 10 && site.y <= high * 10);
+      assert.ok(!world.sampleCollision(site.x, site.y, site.radius).collided);
+      if (site.targetId) {
+        const target = [...world.vaults, ...world.nodes].find(n => n.id === site.targetId);
+        assert.ok(target && !target.opened && !target.harvested);
+        const separation = Math.hypot(target.x - site.x, target.y - site.y);
+        if (site.kind === 'predecessor_b07') assert.ok(separation > site.radius + target.radius && separation < 120);
+        else assert.ok(separation < site.radius);
+      }
+    }
+  }
+});
+
+test('B-07 sends true SOS dot/dash timing and a directional contact out to 850/1275 px', () => {
+  const world = generateWorld(91), site = world.landmarks[2];
+  const ac = createAcousticsState(), sub = createSubmarineState();
+  const pattern = '1010100011101110111000101010000000';
+  for (let i = 0; i < 2 * pattern.length; i++) assert.equal(sosPulseAt((i + 0.5) * 0.14), pattern[i % pattern.length] === '1');
+  for (const [silentRunning, distance, heard] of [[false, 849, true], [false, 851, false], [true, 1274, true], [true, 1276, false]]) {
+    Object.assign(sub, { x: site.x - 0.6 * distance, y: site.y + 0.8 * distance, silentRunning });
+    stepAcoustics(ac, sub, world, [], [], stats, {}, dt);
+    const signal = ac.bearings.find(b => b.kind === 'sos');
+    assert.equal(!!signal, heard);
+    if (signal) {
+      close(signal.angle, Math.atan2(-0.8, 0.6));
+      close(signal.distance, distance);
+      assert.equal(signal.pulse, sosPulseAt(ac.listenTime));
+    }
+  }
+});
+
+test('sonar charts unexplored remote contacts; first approach transmits only once per dive', () => {
+  const sim = new AbyssSimulation({ seed: 37, upgrades: { hull: 4, sonar: 4 } });
+  const site = sim.world.landmarks[2], initial = sim.getStateSnapshot().chartState;
+  assert.ok(initial.exploredCells.length > 0);
+  assert.deepEqual(initial.discoveredLandmarks, []);
+  const listening = sim.world.currents.map(z => ({ ...z, range: Math.hypot(site.x - z.x, site.y - z.y) }));
+  const seat = listening.find(z => z.range > 320 && z.range < 1000);
+  // A clear spot outside the passive survey radius, still within ping range.
+  let start = seat;
+  for (let angle = 0; !start && angle < 2 * Math.PI; angle += 0.05) {
+    const x = site.x + 400 * Math.cos(angle), y = site.y + 400 * Math.sin(angle);
+    if (!sim.world.sampleCollision(x, y, 25).collided) start = { x, y };
+  }
+  assert.ok(start);
+  Object.assign(sim.sub, { x: start.x, y: start.y });
+  sim.creatures = [];
+  ticks(sim, 1);
+  assert.ok(!sim.chartState.discoveredLandmarks.includes(site.id));
+  assert.ok(sim.triggerPing());
+  const returns = ticks(sim, 120);
+  assert.ok(sim.chartState.discoveredLandmarks.includes(site.id));
+  assert.ok(returns.some(e => e.type === 'SONAR_ECHO_RETURN' && e.kind === 'landmark'));
+  assert.ok(!returns.some(e => e.type === 'LANDMARK_DISCOVERED' && e.id === site.id));
+  const charted = sim.chartState.exploredCells.length;
+  for (const point of [site, sim.world.vents[0], sim.world.nodes.find(n => n.kind === 'choir_heart')]) {
+    const normal = sim.world.sampleSignedDistance(point.x, point.y);
+    Object.assign(sim.sub, { x: point.x + normal.nx * 30, y: point.y + normal.ny * 30 });
+    const visited = ticks(sim, 2);
+    if (point === site) assert.equal(visited.filter(e => e.type === 'LANDMARK_DISCOVERED' && e.id === site.id).length, 1);
+  }
+  Object.assign(sim.sub, { x: site.x, y: site.y });
+  assert.ok(!ticks(sim, 2).some(e => e.type === 'LANDMARK_DISCOVERED'));
+  const chart = sim.getStateSnapshot().chartState;
+  assert.ok(chart.discoveredVaults.includes(site.targetId));
+  assert.ok(chart.discoveredVents.includes(sim.world.vents[0].id));
+  assert.ok(chart.discoveredChoirHeart && chart.exploredCells.length >= charted);
+  assert.equal(chart.exploredCells.length, new Set(chart.exploredCells).size);
+  chart.exploredCells.length = 0;
+  assert.ok(sim.chartState.exploredCells.length >= charted);
+});
+
+test('waypoints clamp, replace, clear and retire only inside the arrival radius', () => {
+  const sim = new AbyssSimulation({ seed: 53 });
+  assert.equal(sim.setNavWaypoint(NaN, 10), false);
+  assert.ok(sim.setNavWaypoint(-1, Infinity) === false);
+  sim.setNavWaypoint(-40, 1e6);
+  assert.deepEqual(sim.getStateSnapshot().navWaypoint, { x: 0, y: sim.world.height });
+  sim.clearNavWaypoint();
+  assert.equal(sim.navWaypoint, null);
+  sim.setNavWaypoint(sim.sub.x + 65, sim.sub.y);
+  ticks(sim, 1);
+  assert.ok(sim.navWaypoint);
+  sim.setNavWaypoint(sim.sub.x + 64.9, sim.sub.y);
+  ticks(sim, 1);
+  assert.equal(sim.getStateSnapshot().navWaypoint, null);
+});
+
+test('smooth silent buoyancy trim adds up to ±140 acceleration, tracks clearance, and resets at dock', () => {
+  const sim = new AbyssSimulation({ seed: 55 });
+  const site = sim.world.landmarks[0];
+  Object.assign(sim.sub, { x: site.x, y: site.y });
+  sim.setBuoyancyTrim(5);
+  ticks(sim, 1);
+  assert.equal(sim.trimTarget, 1);
+  assert.ok(sim.sub.buoyancyTrim > 0 && sim.sub.buoyancyTrim < 0.1);
+  close(sim.sub.cavernClearance, sim.world.sampleSignedDistance(sim.sub.x, sim.sub.y).distance);
+  sim.setBuoyancyTrim(-3);
+  ticks(sim, 20);
+  assert.ok(sim.sub.buoyancyTrim < 0);
+  for (const sign of [-1, 1]) {
+    const sub = createSubmarineState({}, { x: site.x, y: site.y, buoyancyTrim: sign });
+    const baseline = { ...sub, buoyancyTrim: 0 };
+    stepSubmarinePhysics(sub, sim.world, {}, stats, {}, dt);
+    stepSubmarinePhysics(baseline, sim.world, {}, stats, {}, dt);
+    close((sub.vy - baseline.vy) / dt, sign * 140);
+    assert.equal(sub.throttle, baseline.throttle);
+    const noise = createAcousticsState();
+    for (const s of [sub, baseline]) stepAcoustics(noise, s, sim.world, [], [], stats, {}, dt);
+    close(sub.noiseDb, baseline.noiseDb);
+  }
+  Object.assign(sim.sub, { x: DOCK_ZONE.x, y: DOCK_ZONE.y });
+  ticks(sim, 1);
+  assert.equal(sim.sub.buoyancyTrim, 0);
+  assert.equal(sim.trimTarget, 0);
+  sim.sub.breachSerial = 2;
+  assert.equal(sim.extractAndFinish().breachesSustained, 2);
 });

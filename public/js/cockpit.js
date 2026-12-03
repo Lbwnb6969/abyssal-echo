@@ -5,7 +5,7 @@ import {
 const keys = ['thrust', 'light', 'sonar', 'pump'];
 const samples = new Map([...SALVAGE_TYPES, ...RELIC_DEFS, CHOIR_HEART_DEF].map(def => [def.id, def]));
 const bearingColors = {
-  vent: '#ff9749', relic: '#ffe386', choir: '#ffe386', beacon: '#ffcf66', predator: '#ff384c',
+  sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', choir: '#ffe386', beacon: '#ffcf66', predator: '#ff384c',
   leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff',
 };
 const depthMessages = [
@@ -206,82 +206,40 @@ class SonarChart {
 
   reset(world) {
     this.world = world;
-    this.explored = new Set();
-    this.contacts = new Map();
-    this.waves = new Map();
+    this.drawnCells = 0;
     this.bands = [];
     this.projections = [];
-    this.lastPosition = null;
-    this.lastSurvey = -1;
+    this.plot = null;
   }
 
-  revealCell(column, row) {
-    const { cols, rows, cellSize, cellSegments } = this.world;
-    if (column < 0 || column >= cols || row < 0 || row >= rows) return;
-    const index = row * cols + column;
-    if (this.explored.has(index)) return;
-    this.explored.add(index);
-    const band = this.bands[Math.floor(row / chartBandRows)] ??= { cells: new Path2D(), contours: new Path2D() };
-    band.cells.rect(column * cellSize, row * cellSize, cellSize, cellSize);
-    for (const { x1, y1, x2, y2 } of cellSegments[index] ?? []) {
-      band.contours.moveTo(x1, y1);
-      band.contours.lineTo(x2, y2);
-    }
-  }
-
-  revealArea(x, y, radius) {
-    const { cellSize } = this.world;
-    for (let row = Math.floor((y - radius) / cellSize); row <= Math.floor((y + radius) / cellSize); row++) {
-      for (let col = Math.floor((x - radius) / cellSize); col <= Math.floor((x + radius) / cellSize); col++) {
-        if (Math.hypot((col + 0.5) * cellSize - x, (row + 0.5) * cellSize - y) <= radius) this.revealCell(col, row);
+  syncTerrain({ exploredCells }) {
+    const { cols, cellSize, cellSegments } = this.world;
+    for (; this.drawnCells < exploredCells.length; this.drawnCells++) {
+      const index = exploredCells[this.drawnCells];
+      const column = index % cols, row = Math.floor(index / cols);
+      const band = this.bands[Math.floor(row / chartBandRows)] ??= { cells: new Path2D(), contours: new Path2D() };
+      band.cells.rect(column * cellSize, row * cellSize, cellSize, cellSize);
+      for (const { x1, y1, x2, y2 } of cellSegments[index] ?? []) {
+        band.contours.moveTo(x1, y1);
+        band.contours.lineTo(x2, y2);
       }
     }
   }
 
-  survey({ sub, time, nodes, vents, vaults, echoes, sonarWaves }) {
-    if (this.lastSurvey === time) return;
-    this.lastSurvey = time;
-    if (!this.lastPosition || Math.hypot(sub.x - this.lastPosition.x, sub.y - this.lastPosition.y) >= 12) {
-      this.revealArea(sub.x, sub.y, 260);
-      this.lastPosition = { x: sub.x, y: sub.y };
-    }
-    for (const { x1, y1, x2, y2 } of echoes.echoSegments) {
-      const size = this.world.cellSize;
-      const col = Math.floor((x1 + x2) / (2 * size));
-      const row = Math.floor((y1 + y2) / (2 * size));
-      this.revealCell(col, row);
-      // An echo can lie on a cell edge. Both adjacent cells retain the wall.
-      if (x1 === x2 && x1 % size === 0) this.revealCell(col - 1, row);
-      if (y1 === y2 && y1 % size === 0) this.revealCell(col, row - 1);
-    }
-    const waves = new Map(sonarWaves.map(wave => [wave.id, wave]));
-    const swept = [...sonarWaves];
-    // The engine removes a wave on the tick it reaches the outer edge.
-    for (const [id, wave] of this.waves) {
-      if (!waves.has(id)) swept.push({ ...wave, radius: wave.range });
-    }
-    this.waves = waves;
-    for (const [kind, objects] of [['vault', vaults], ['vent', vents],
-      ['choir', nodes.filter(node => node.kind === 'choir_heart')]]) {
-      for (const point of objects) {
-        const known = this.contacts.get(point.id);
-        if (known) {
-          known.opened = point.opened;
-          known.harvested = point.harvested;
-          continue;
-        }
-        const nearby = Math.hypot(point.x - sub.x, point.y - sub.y) <= 320;
-        if (nearby || swept.some(wave => Math.hypot(point.x - wave.x, point.y - wave.y) <= wave.radius)) {
-          this.contacts.set(point.id, { ...point, kind });
-        }
-      }
-    }
+  selectWaypoint(event, onCommand) {
+    if (!this.plot) return;
+    const { left, top, sx, sy, navWaypoint } = this.plot;
+    const x = clamp((event.offsetX - left) / sx, 0, WORLD_WIDTH);
+    const y = clamp((event.offsetY - top) / sy, 0, WORLD_HEIGHT);
+    const hitsPin = navWaypoint && Math.hypot((navWaypoint.x - x) * sx, (navWaypoint.y - y) * sy) <= 9;
+    if (hitsPin || event.type === 'contextmenu') onCommand('clearWaypoint');
+    else onCommand('waypoint', x, y);
   }
 
   projectTerrain(miniature, minY, range, sx, sy, x0, y0) {
     const view = Number(miniature);
     const projection = this.projections[view];
-    const key = [sx, sy, x0, y0, this.explored.size].join(':');
+    const key = [sx, sy, x0, y0, this.drawnCells].join(':');
     if (projection?.key === key) return projection;
     const cells = new Path2D(), contours = new Path2D();
     const transform = new DOMMatrix([sx, 0, 0, sy, x0, y0]);
@@ -367,10 +325,17 @@ class SonarChart {
       ctx.fillRect(px(echo.x) - 1, py(echo.y) - 1, 2, 2);
     }
     ctx.globalAlpha = 1;
-    for (const contact of this.contacts.values()) {
-      if (contact.harvested) continue;
-      this.drawMark(ctx, contact.kind, px(contact.x), py(contact.y), miniature ? 2 : 3.6, contact.opened);
+    const { chartState, landmarks, vaults, vents, nodes, navWaypoint } = snapshot;
+    for (const [objects, ids, kind] of [[landmarks, chartState.discoveredLandmarks, 'landmark'],
+      [vaults, chartState.discoveredVaults, 'vault'], [vents, chartState.discoveredVents, 'vent']]) {
+      for (const point of objects) if (ids.includes(point.id)) {
+        this.drawMark(ctx, kind, px(point.x), py(point.y), miniature ? 2 : 3.6, point.opened);
+      }
     }
+    const heart = chartState.discoveredChoirHeart && nodes.find(n => n.kind === 'choir_heart' && !n.harvested);
+    if (heart) this.drawMark(ctx, 'choir', px(heart.x), py(heart.y), miniature ? 2 : 3.6);
+    if (navWaypoint) this.drawMark(ctx, 'waypoint', px(navWaypoint.x), py(navWaypoint.y), miniature ? 3 : 6);
+    if (!miniature) this.plot = { left, top, sx, sy, navWaypoint };
     for (const buoy of beacons) this.drawMark(ctx, 'beacon', px(buoy.x), py(buoy.y), miniature ? 2.8 : 4.8);
     const dockX = px(DOCK_ZONE.x), dockY = Math.max(top + 7, py(DOCK_ZONE.y));
     if (py(DOCK_ZONE.y) >= top - 7) this.drawMark(ctx, 'dock', dockX, dockY, 5);
@@ -414,7 +379,10 @@ class SonarChart {
     ctx.fillText('压溃 CRUSH ' + stats.crushDepth + 'm', right + 7, crushY + 4, width - right - 10);
     ctx.fillStyle = '#b9e3d7';
     ctx.fillText('B–09  /  ' + Math.round(sub.depthMeters) + 'm', left, bottom + 18);
-    const legend = [['dock', '船坞'], ['beacon', '浮标'], ['vault', '密封舱'], ['vent', '热泉'], ['choir', '圣咏']];
+    ctx.textAlign = 'right';
+    ctx.fillText('点击标点 · 再点或右键清除', right, bottom + 18);
+    ctx.textAlign = 'left';
+    const legend = [['landmark', '遗址'], ['waypoint', '航标'], ['dock', '船坞'], ['beacon', '浮标'], ['vault', '密封舱'], ['vent', '热泉'], ['choir', '圣咏']];
     if (width >= 430) legend.forEach(([kind, title], index) => {
       const x = left - 96, y = top + 30 + index * 19;
       this.drawMark(ctx, kind, x, y, 3);
@@ -425,7 +393,7 @@ class SonarChart {
 
   drawMark(ctx, kind, x, y, r, opened = false) {
     ctx.strokeStyle = { dock: '#ffcf75', beacon: '#ffcf66', vault: opened ? '#d0ae71' : '#ffbc6e',
-      vent: bearingColors.vent, choir: '#d6a1ff' }[kind];
+      vent: bearingColors.vent, choir: '#d6a1ff', landmark: '#a0c8ed', waypoint: '#ffce71' }[kind];
     ctx.fillStyle = ctx.strokeStyle;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -436,6 +404,18 @@ class SonarChart {
       ctx.lineTo(x + r / 2, y - r / 3);
       ctx.moveTo(x - r, y + 1);
       ctx.quadraticCurveTo(x, y + r * 1.7, x + r, y + 1);
+    } else if (kind === 'waypoint') {
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.moveTo(x - r * 1.6, y);
+      ctx.lineTo(x + r * 1.6, y);
+      ctx.moveTo(x, y - r * 1.6);
+      ctx.lineTo(x, y + r * 1.6);
+    } else if (kind === 'landmark') {
+      ctx.moveTo(x - r, y + r);
+      ctx.lineTo(x - r, y - r * 0.3);
+      ctx.lineTo(x, y - r);
+      ctx.lineTo(x + r, y - r * 0.3);
+      ctx.lineTo(x + r, y + r);
     } else if (kind === 'vault') {
       ctx.rect(x - r, y - r, r * 2, r * 2);
       if (opened) {
@@ -531,6 +511,10 @@ export class CockpitController {
     this.beacon = get('.beacon-button');
     this.chartButton = get('#chart-button');
     this.chart = new SonarChart(get('#sonar-chart'), get('#sonar-mini'));
+    for (const type of ['click', 'contextmenu']) this.chart.canvas.addEventListener(type, event => {
+      event.preventDefault();
+      this.chart.selectWaypoint(event, onCommand);
+    });
     this.rim = get('#rim-compass');
     this.rimPips = [...this.rim.children];
     this.telex = get('#telex-strip');
@@ -579,10 +563,11 @@ export class CockpitController {
     for (const button of this.presetButtons) button.setAttribute('aria-pressed', String(button.dataset.command === name));
   }
 
-  queueTelex(milestone, message, caption) {
+  queueTelex(milestone, message, caption, priority = false) {
     if (this.milestones.has(milestone)) return;
     this.milestones.add(milestone);
-    this.telexQueue.push({ message, caption });
+    if (priority) this.telexQueue.unshift({ message, caption });
+    else this.telexQueue.push({ message, caption });
   }
 
   updateTelex(depth, time) {
@@ -605,6 +590,10 @@ export class CockpitController {
 
   handleEvents(events, time) {
     for (const e of events) {
+      if (e.type === 'LANDMARK_DISCOVERED' && e.kind === 'predecessor_b07') {
+        this.queueTelex(e.id, '[B-07 黑匣子] …不要开灯…它在听我们的声呐…', 'SOS · B-07', true);
+        this.telexUntil = time;
+      }
       if (e.type === 'HARVEST_COMPLETE') {
         const def = samples.get(e.node.typeId);
         this.flash = { until: time + 2.4, text: '+ ' + (def?.zhName ?? e.node.name) + ' · ' + e.node.value + ' CR' };
@@ -648,7 +637,7 @@ export class CockpitController {
     this.root.classList.toggle('in-current', !!sub.inCurrent);
   }
 
-  updateCompass({ sub, stats, bearings, beacons, nodes }, canDock) {
+  updateCompass({ sub, stats, bearings, beacons, nodes, navWaypoint, chartState }, canDock) {
     const width = this.rim.clientWidth;
     const height = this.rim.clientHeight;
     const trackX = Math.max(0, width / 2 - 52);
@@ -663,8 +652,8 @@ export class CockpitController {
       if (!nearest || distance(buoy) < distance(nearest)) nearest = buoy;
     }
     const choir = nodes.find(node => node.kind === 'choir_heart' && !node.harvested);
-    const heardChoir = choir && (this.chart.contacts.has(choir.id) || bearings.some(bearing => bearing.kind === 'choir'));
-    const targets = [[DOCK_ZONE, '船坞'], [nearest, '◆ 浮标'], [heardChoir ? choir : null, '✦ 圣咏']];
+    const heardChoir = choir && (chartState.discoveredChoirHeart || bearings.some(bearing => bearing.kind === 'choir'));
+    const targets = [[DOCK_ZONE, '船坞'], [nearest, '◆ 浮标'], [heardChoir ? choir : null, '✦ 圣咏'], [navWaypoint, '⌖ 航标']];
     const mini = this.chart.miniature;
     const miniLeft = mini.hidden ? Infinity : width / 2 - mini.clientWidth - 15;
     const miniTop = height / 2 - mini.clientHeight - 14;
@@ -695,7 +684,7 @@ export class CockpitController {
 
   update(snapshot, canDock, dt = 1 / 60) {
     const { sub, stats, stratum, sonarCooldown, time } = snapshot;
-    this.chart.survey(snapshot);
+    this.chart.syncTerrain(snapshot.chartState);
     this.chart.draw(snapshot, this.chart.canvas.hidden);
     drawHydroscope(this.hydroscope, this.hydroContext, snapshot);
     this.updateCompass(snapshot, canDock);
@@ -746,7 +735,7 @@ export class CockpitController {
     this.updateCargo(sub.cargo, stats.cargoCapacity);
     assign(this.stratum, stratum.zhName + ' / ' + stratum.name);
     assign(this.pressure, sub.pressureBar.toFixed(1) + ' BAR');
-    assign(this.scopeReadout, 'BILGE ' + Math.round(sub.bilgeWater) + '%');
+    assign(this.scopeReadout, 'BILGE ' + Math.round(sub.bilgeWater) + '% · TRIM ' + (sub.buoyancyTrim < -0.005 ? '↑' : sub.buoyancyTrim > 0.005 ? '↓' : '') + Math.round(Math.abs(sub.buoyancyTrim) * 100) + '%');
     this.dock.hidden = !canDock;
     let alert = '';
     let state = 'urgent';

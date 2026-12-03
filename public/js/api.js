@@ -1,5 +1,5 @@
 import {
-  BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, clamp, evaluateBounties, getUpgradeStats,
+  BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, clamp, evaluateBounties, getUpgradeStats, hullScarCount, scarsAfterDive,
 } from './engine/constants.js';
 
 const storageKey = 'abyssal-echo.offline.v1';
@@ -10,7 +10,7 @@ const safetyRatio = 0.45;
 const decoyCost = 18;
 const freshProfile = () => ({
   credits: 80, upgrades: { ...DEFAULT_UPGRADES }, hull: 100, maxHull: 100, decoys: 3, maxDecoys: 3,
-  discoveredRelics: [], completedBounties: [], abyssalMaster: false,
+  hullScars: 0, discoveredRelics: [], completedBounties: [], abyssalMaster: false,
   totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
 });
 const freshStore = () => ({ profile: freshProfile(), dives: [], dailyLeaderboards: {} });
@@ -25,7 +25,7 @@ function syncOfflineStats(profile) {
 function migrateOfflineStore(saved) {
   const { repairCost, restockCost, ...previous } = saved?.profile ?? {};
   const profile = {
-    ...freshProfile(), ...previous,
+    ...freshProfile(), ...previous, hullScars: hullScarCount(previous.hullScars),
     upgrades: { ...DEFAULT_UPGRADES, ...previous.upgrades },
     discoveredRelics: Array.isArray(previous.discoveredRelics) ? previous.discoveredRelics : [],
     completedBounties: Array.isArray(previous.completedBounties)
@@ -161,6 +161,7 @@ export class AbyssApi extends EventTarget {
       if (costs[action] && !profile.credits && hull === profile.hull && decoys === profile.decoys) {
         throw new Error('信用点不足 · LOW CREDIT');
       }
+      if (repair) profile.hullScars = 0;
       return { profile };
     });
   }
@@ -178,6 +179,7 @@ export class AbyssApi extends EventTarget {
     const body = { outcome: outcome === 'ABORTED' ? 'DESTROYED' : outcome, mode, seed, maxDepth, durationSec,
       creditsEarned, cargoCount, relicsFound, causeOfLoss: outcome === 'ABORTED' ? 'DIVE_ABORTED' : causeOfLoss,
       hullRemaining, decoysUsed, telemetrySamples: telemetrySamples.slice(-180),
+      breachesSustained: Math.trunc(clamp(summary.breachesSustained ?? 0, 0, 10000)),
       vaultsBreached: Math.trunc(clamp(vaultsBreached ?? 0, 0, 64)),
       alertsTriggered: Math.trunc(clamp(alertsTriggered ?? 0, 0, 10000)),
       choirHeartExtracted: outcome === 'EXTRACTED' && choirHeartExtracted === true };
@@ -194,6 +196,7 @@ export class AbyssApi extends EventTarget {
       profile.completedBounties.push(...newlyCompletedBounties);
       if (profile.completedBounties.includes('abyssal_choir')) profile.abyssalMaster = true;
       const preserveCondition = extracted || (diveRecord.outcome === 'DESTROYED' && diveRecord.causeOfLoss === 'DIVE_ABORTED');
+      profile.hullScars = scarsAfterDive(profile.hullScars, diveRecord, profile.maxHull);
       profile.totalDives++;
       profile.credits = Math.min(Number.MAX_SAFE_INTEGER, profile.credits + diveRecord.creditsEarned + bountyCredits);
       profile.deepestMeters = Math.max(profile.deepestMeters, maxDepth);

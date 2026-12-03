@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   UPGRADE_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, BOUNTY_DEFS, evaluateBounties,
-  getUpgradeStats, clamp, WORLD_HEIGHT, PX_PER_METER,
+  getUpgradeStats, clamp, scarsAfterDive, hullScarCount, WORLD_HEIGHT, PX_PER_METER,
 } from '../public/js/engine/constants.js';
 
 const DEFAULT_DATA_FILE = fileURLToPath(new URL('../data/store.json', import.meta.url));
@@ -24,6 +24,7 @@ function createDefaultData() {
       credits: 80,
       upgrades: { ...DEFAULT_UPGRADES },
       hull: maxHull,
+      hullScars: 0,
       decoys: maxDecoys,
       discoveredRelics: [],
       completedBounties: [],
@@ -38,8 +39,9 @@ function createDefaultData() {
   };
 }
 
-function bountyProgress(profile) {
+function profileProgress(profile) {
   return {
+    hullScars: hullScarCount(profile.hullScars),
     completedBounties: Array.isArray(profile.completedBounties) ? profile.completedBounties : [],
     abyssalMaster: !!profile.abyssalMaster,
   };
@@ -50,7 +52,7 @@ export function enrichProfile(profile) {
   const { maxHull, maxDecoys, crushDepth } = stats;
   return {
     ...profile,
-    ...bountyProgress(profile),
+    ...profileProgress(profile),
     stats,
     ballastCharges: stats.ballastCharges,
     maxHull,
@@ -114,6 +116,7 @@ function sanitizeDive(payload, profile) {
     durationSec: boundedNumber(payload.durationSec),
     creditsEarned: extracted ? Math.trunc(boundedNumber(payload.creditsEarned)) : 0,
     cargoCount: Math.trunc(boundedNumber(payload.cargoCount, cargoCapacity)),
+    breachesSustained: Math.trunc(boundedNumber(payload.breachesSustained, 10000)),
     vaultsBreached: Math.trunc(boundedNumber(payload.vaultsBreached, 64)),
     alertsTriggered: Math.trunc(boundedNumber(payload.alertsTriggered, 10000)),
     choirHeartExtracted: extracted && !!payload.choirHeartExtracted,
@@ -134,7 +137,7 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
   async function readData() {
     try {
       const data = JSON.parse(await readFile(file, 'utf8'));
-      Object.assign(data.profile, bountyProgress(data.profile));
+      Object.assign(data.profile, profileProgress(data.profile));
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') return createDefaultData();
@@ -238,6 +241,7 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
         if (serviceNeeded && dock.credits === 0 && dock.hull === profile.hull && dock.decoys === profile.decoys) {
           throw new ValidationError('Insufficient credits for drydock service.');
         }
+        if (repair) profile.hullScars = 0;
         return enrichProfile(profile);
       });
     },
@@ -254,6 +258,7 @@ export function createStorage({ dataFile = DEFAULT_DATA_FILE } = {}) {
         const diveRecord = sanitizeDive(payload, profile);
         const { id, seed, outcome, maxDepth, creditsEarned, durationSec, timestamp } = diveRecord;
         const { maxHull, maxDecoys } = getUpgradeStats(profile.upgrades);
+        profile.hullScars = scarsAfterDive(profile.hullScars, diveRecord, maxHull);
         profile.totalDives += 1;
         profile.deepestMeters = Math.max(profile.deepestMeters, maxDepth);
 

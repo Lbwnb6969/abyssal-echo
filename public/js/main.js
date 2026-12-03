@@ -104,7 +104,7 @@ async function launch(mode, profileOverride = null) {
       return;
     }
     const seed = daily?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
-    sim = new AbyssSimulation({ seed, mode, upgrades: profile.upgrades, hull: profile.hull, decoys: profile.decoys });
+    sim = new AbyssSimulation({ seed, mode, upgrades: profile.upgrades, hull: profile.hull, hullScars: profile.hullScars, decoys: profile.decoys });
     snapshot = sim.getStateSnapshot();
     aim = snapshot.sub.aimAngle;
     renderer.glitchUntil = 0;
@@ -182,6 +182,8 @@ function command(name, channel, value) {
   else if (name === 'emp') sim.triggerEmp();
   else if (name === 'ballast') sim.triggerBallastBlow();
   else if (name === 'beacon') sim.dropBeacon();
+  else if (name === 'waypoint') sim.setNavWaypoint(channel, value);
+  else if (name === 'clearWaypoint') sim.clearNavWaypoint();
   else if (name === 'chart') cockpit.toggleChart();
   else if (name === 'silent') sim.toggleSilentRunning();
   else if (name === 'light') sim.toggleFloodlight();
@@ -341,7 +343,11 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (!piloting() || event.target.matches('input[type="range"]') && event.code.startsWith('Arrow')) return;
-  if (movement.has(event.code)) {
+  if (event.code === 'KeyC' || event.code === 'KeyV') {
+    event.preventDefault();
+    const neutral = event.shiftKey && event.code === 'KeyC';
+    sim.setBuoyancyTrim(neutral ? 0 : sim.trimTarget + (event.code === 'KeyC' ? 0.2 : -0.2));
+  } else if (movement.has(event.code)) {
     event.preventDefault();
     keys.add(event.code);
   } else if (Object.hasOwn(bindings, event.code)) {

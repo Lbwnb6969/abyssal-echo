@@ -1,4 +1,4 @@
-import { FIXED_DT, DEFAULT_UPGRADES, clamp, createRng, getUpgradeStats, getStratumAtDepth } from './constants.js';
+import { FIXED_DT, DEFAULT_UPGRADES, hullScarCount, clamp, createRng, getUpgradeStats, getStratumAtDepth } from './constants.js';
 import { generateWorld } from './world.js';
 import { stepSubmarinePhysics } from './physics.js';
 import { computeFloodlightPolygon } from './lighting.js';
@@ -9,7 +9,7 @@ import { spawnEcology, stepEcology } from './ecology.js';
 const EMP_STUN = { EEL_SWARM: 4.5, STALKER: 3.8, MIMIC: 3.8, LEVIATHAN: 2.2 };
 
 export class AbyssSimulation {
-  constructor({ seed = 0, upgrades = DEFAULT_UPGRADES, hull, decoys, mode = 'standard' } = {}) {
+  constructor({ seed = 0, upgrades = DEFAULT_UPGRADES, hull, hullScars, decoys, mode = 'standard' } = {}) {
     this.seed = seed;
     this.mode = mode;
     this.stats = getUpgradeStats(upgrades);
@@ -17,6 +17,14 @@ export class AbyssSimulation {
     this.sub = createSubmarineState(upgrades, this.world.spawnPoint);
     this.sub.hull = clamp(hull ?? this.stats.maxHull, 0, this.stats.maxHull);
     this.sub.decoys = clamp(Math.trunc(decoys ?? this.stats.maxDecoys), 0, this.stats.maxDecoys);
+    this.sub.hullScars = hullScarCount(hullScars);
+    this.trimTarget = 0;
+    this.navWaypoint = null;
+    this.chartState = { exploredCells: [], discoveredLandmarks: [], discoveredVaults: [], discoveredVents: [], discoveredChoirHeart: false };
+    this.surveyed = new Uint8Array(this.world.cols * this.world.rows);
+    this.approached = new Set();
+    this.seenEchoes = new WeakSet();
+    this.surveyOrigin = null;
     this.creatures = spawnEcology(this.world);
     this.acoustics = createAcousticsState();
     this.input = { moveX: 0, moveY: 0, aimAngle: this.sub.aimAngle, firingCutter: false };
@@ -34,7 +42,71 @@ export class AbyssSimulation {
     this.status = 'ACTIVE';
     detectLoss(this.sub, this.pending);
     if (this.sub.destroyed) this.status = 'DESTROYED';
+    this.updateNavigation(this.pending);
     this.recordTelemetry();
+  }
+
+  setNavWaypoint(x, y) {
+    if (this.status !== 'ACTIVE' || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    this.navWaypoint = { x: clamp(x, 0, this.world.width), y: clamp(y, 0, this.world.height) };
+    return true;
+  }
+
+  clearNavWaypoint() { this.navWaypoint = null; }
+
+  setBuoyancyTrim(value) {
+    if (this.status === 'ACTIVE' && Number.isFinite(value)) this.trimTarget = insideDock(this.sub) ? 0 : clamp(value, -1, 1);
+  }
+
+  updateNavigation(events) {
+    const { world, sub, acoustics, chartState, navWaypoint } = this;
+    const { cellSize, cols, rows } = world;
+    sub.cavernClearance = world.sampleSignedDistance(sub.x, sub.y).distance;
+    if (navWaypoint && Math.hypot(navWaypoint.x - sub.x, navWaypoint.y - sub.y) < 65) this.clearNavWaypoint();
+    if (insideDock(sub)) this.trimTarget = sub.buoyancyTrim = 0;
+
+    const reveal = (c, r) => {
+      if (c < 0 || c >= cols || r < 0 || r >= rows) return;
+      const index = r * cols + c;
+      if (!this.surveyed[index]) {
+        this.surveyed[index] = 1;
+        chartState.exploredCells.push(index);
+      }
+    };
+    if (!this.surveyOrigin || Math.hypot(sub.x - this.surveyOrigin.x, sub.y - this.surveyOrigin.y) >= 12) {
+      this.surveyOrigin = { x: sub.x, y: sub.y };
+      const radius = 260;
+      for (let r = Math.floor((sub.y - radius) / cellSize); r <= Math.floor((sub.y + radius) / cellSize); r++) {
+        for (let c = Math.floor((sub.x - radius) / cellSize); c <= Math.floor((sub.x + radius) / cellSize); c++) {
+          if (Math.hypot((c + 0.5) * cellSize - sub.x, (r + 0.5) * cellSize - sub.y) <= radius) reveal(c, r);
+        }
+      }
+    }
+    for (const echo of acoustics.echoSegments) {
+      if (this.seenEchoes.has(echo)) continue;
+      this.seenEchoes.add(echo);
+      const c = Math.floor((echo.x1 + echo.x2) / (2 * cellSize));
+      const r = Math.floor((echo.y1 + echo.y2) / (2 * cellSize));
+      reveal(c, r);
+      if (echo.x1 === echo.x2 && echo.x1 % cellSize === 0) reveal(c - 1, r);
+      if (echo.y1 === echo.y2 && echo.y1 % cellSize === 0) reveal(c, r - 1);
+    }
+    const contacts = new Set(acoustics.echoBlips.map(e => e.id));
+    const nearby = p => Math.hypot(p.x - sub.x, p.y - sub.y) <= 320;
+    for (const [objects, discovered] of [[world.landmarks, chartState.discoveredLandmarks],
+      [world.vaults, chartState.discoveredVaults], [world.vents, chartState.discoveredVents]]) {
+      for (const point of objects) {
+        if (!discovered.includes(point.id) && (nearby(point) || contacts.has(point.id))) discovered.push(point.id);
+      }
+    }
+    const heart = world.nodes.find(n => n.kind === 'choir_heart');
+    if (heart && (nearby(heart) || contacts.has(heart.id))) chartState.discoveredChoirHeart = true;
+    for (const point of world.landmarks) {
+      if (!this.approached.has(point.id) && Math.hypot(point.x - sub.x, point.y - sub.y) < 180) {
+        this.approached.add(point.id);
+        events.push({ type: 'LANDMARK_DISCOVERED', id: point.id, kind: point.kind });
+      }
+    }
   }
 
   setInput(input = {}) {
@@ -184,6 +256,7 @@ export class AbyssSimulation {
     events.push(...ac.events.splice(0));
     this.time = ++this.ticks * dt;
     sub.aimAngle = this.input.aimAngle;
+    sub.buoyancyTrim += (this.trimTarget - sub.buoyancyTrim) * (1 - Math.exp(-5 * dt));
     const env = stepSubmarinePhysics(sub, this.world, this.input, this.stats, { time: this.time }, dt);
     sub.inVent = env.inVent;
     sub.ventMaskDb = env.ventMaskDb;
@@ -195,6 +268,7 @@ export class AbyssSimulation {
     detectLoss(sub, events);
     this.maxDepth = Math.max(this.maxDepth, sub.depthMeters);
     if (this.ticks % 120 === 0) this.recordTelemetry();
+    this.updateNavigation(events);
     this.updateEffects(events);
     if (sub.destroyed) this.status = 'DESTROYED';
     return events;
@@ -225,7 +299,7 @@ export class AbyssSimulation {
     const sub = this.sub, recovered = this.status === 'EXTRACTED';
     sub.choirHeartExtracted = recovered && sub.cargo.some(n => n.kind === 'choir_heart' || n.typeId === 'choir_heart');
     return structuredClone({ outcome: this.status, seed: this.seed, mode: this.mode, maxDepth: this.maxDepth,
-      durationSec: this.time, cargo: sub.cargo, cargoCount: sub.cargo.length, hullRemaining: sub.hull,
+      durationSec: this.time, cargo: sub.cargo, cargoCount: sub.cargo.length, hullRemaining: sub.hull, breachesSustained: Math.max(sub.breachSerial, sub.breaches.length),
       decoysUsed: sub.decoysUsed, causeOfLoss: sub.causeOfLoss, telemetrySamples: this.telemetry,
       vaultsBreached: sub.vaultsBreached, alertsTriggered: sub.alertsTriggered, choirHeartExtracted: sub.choirHeartExtracted,
       creditsEarned: recovered ? sub.cargo.reduce((sum, n) => sum + n.value, 0) : 0,
@@ -235,13 +309,17 @@ export class AbyssSimulation {
   getStateSnapshot() {
     const light = this.lightState, ac = this.acoustics, sub = this.sub;
     const lightPolygon = light.active ? computeFloodlightPolygon(this.world, sub.x, sub.y, sub.aimAngle, light.range, light.halfAngle) : [];
-    return structuredClone({ seed: this.seed, mode: this.mode, time: this.time, maxDepth: this.maxDepth, stats: this.stats,
-      sub, camera: this.camera, lightState: light, lightPolygon, stratum: getStratumAtDepth(sub.depthMeters),
+    const snapshot = structuredClone({ seed: this.seed, mode: this.mode, time: this.time, maxDepth: this.maxDepth, stats: this.stats,
+      sub, landmarks: this.world.landmarks, navWaypoint: this.navWaypoint, camera: this.camera, lightState: light, lightPolygon, stratum: getStratumAtDepth(sub.depthMeters),
       sonarWaves: ac.waves.map(({ id, x, y, range, radius }) => ({ id, x, y, range, radius })),
       echoes: { echoSegments: ac.echoSegments, echoBlips: ac.echoBlips }, bearings: ac.bearings, sonarCooldown: ac.cooldown,
       creatures: this.creatures, decoys: sub.activeDecoys, nodes: this.world.nodes, vents: this.world.vents,
       vaults: this.world.vaults, currents: this.world.currents, beacons: sub.activeBeacons, empWaves: sub.empWaves,
       leviathanWaves: ac.leviathanWaves, reelingLoot: sub.reelingLoot, noiseHistory: ac.noiseHistory,
       wrecks: this.world.wrecks, flora: this.world.flora, particles: this.particles, telemetry: this.telemetry, status: this.status });
+    // Copy compact primitive arrays directly, including the growing survey log.
+    snapshot.chartState = { ...this.chartState };
+    for (const [key, value] of Object.entries(this.chartState)) if (Array.isArray(value)) snapshot.chartState[key] = value.slice();
+    return snapshot;
   }
 }

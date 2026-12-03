@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BOUNTY_DEFS, DEFAULT_UPGRADES, RELIC_DEFS, UPGRADE_DEFS, getUpgradeStats } from '../public/js/engine/constants.js';
+import { AbyssApi } from '../public/js/api.js';
 import { createAppServer } from '../server/server.js';
 import { createStorage } from '../server/storage.js';
 
@@ -378,7 +379,7 @@ test('legacy profiles gain bounty defaults on load and persist awards on the nex
   assert.equal(result.bountyCredits, rewards.vault_breacher + rewards.abyssal_choir);
   const saved = JSON.parse(await readFile(legacyFile, 'utf8'));
   assert.deepEqual(saved.profile, {
-    ...legacyProfile, totalDives: 2, totalExtracted: 2, decoys: migrated.maxDecoys,
+    ...legacyProfile, hullScars: 0, totalDives: 2, totalExtracted: 2, decoys: migrated.maxDecoys,
     credits: legacyProfile.credits + result.bountyCredits,
     completedBounties: result.newlyCompletedBounties, abyssalMaster: true,
   });
@@ -394,7 +395,7 @@ test('reset restores a fresh campaign and clears dive history and daily entries'
   const { profile } = await post('/api/profile/reset');
   const stats = getUpgradeStats(DEFAULT_UPGRADES);
   assert.deepEqual(profile, {
-    credits: 80, upgrades: DEFAULT_UPGRADES, hull: 100, decoys: 3, discoveredRelics: [],
+    credits: 80, upgrades: DEFAULT_UPGRADES, hull: 100, hullScars: 0, decoys: 3, discoveredRelics: [],
     completedBounties: [], abyssalMaster: false, ballastCharges: stats.ballastCharges,
     totalDives: 0, totalExtracted: 0, deepestMeters: 0, bestHaul: 0,
     stats, maxHull: 100, maxDecoys: 3, crushDepth: stats.crushDepth, repairCost: 0, restockCost: 0,
@@ -405,4 +406,53 @@ test('reset restores a fresh campaign and clears dive history and daily entries'
   });
   assert.deepEqual((await getJson('/api/daily')).leaderboard, []);
   assert.deepEqual(await createStorage({ dataFile }).getProfile(), profile);
+});
+
+test('severe extractions accumulate persistent hull scars, capped at six; repair and full service clear them', async () => {
+  await store.resetProfile();
+  const count = async payload => (await finishDive(payload)).profile.hullScars;
+  assert.equal(await count({ hullRemaining: 40 }), 0);
+  assert.equal(await count({ hullRemaining: 39.9 }), 1);
+  assert.equal(await count({ hullRemaining: 100, breachesSustained: 1 }), 1);
+  assert.equal(await count({ hullRemaining: 100, breachesSustained: 2 }), 2);
+  assert.equal(await count({ hullRemaining: 10, breachesSustained: 2 }), 3);
+  assert.equal(await count({ outcome: 'DESTROYED', hullRemaining: 0, breachesSustained: 3 }), 3);
+  assert.equal(await count({ outcome: 'DESTROYED', causeOfLoss: 'DIVE_ABORTED', hullRemaining: 20 }), 3);
+  await Promise.all(Array.from({ length: 5 }, () => count({ breachesSustained: 2 })));
+  assert.equal((await createStorage({ dataFile }).getProfile()).hullScars, 6);
+  const service = async action => (await post('/api/drydock/service', { action })).profile.hullScars;
+  assert.equal(await service('restock'), 6);
+  assert.equal(await service('repair'), 0);
+  assert.equal(await count({ breachesSustained: 2 }), 1);
+  assert.equal(await service('full'), 0);
+  const legacy = JSON.parse(await readFile(dataFile, 'utf8'));
+  delete legacy.profile.hullScars;
+  await writeFile(dataFile, JSON.stringify(legacy));
+  assert.equal((await store.getProfile()).hullScars, 0);
+  assert.equal(await count({}), 0);
+});
+
+test('offline saves migrate, retain scars across sessions, and clear them on successful repair', async t => {
+  const values = new Map();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response('Static host'));
+  values.set('abyssal-echo.offline.v1', JSON.stringify({ profile: { hull: 81, credits: 70 } }));
+  const api = new AbyssApi();
+  assert.equal((await api.getProfile()).profile.hullScars, 0);
+  const dive = { outcome: 'EXTRACTED', hullRemaining: 81, breachesSustained: 2, seed: 4, mode: 'standard',
+    maxDepth: 220, durationSec: 300, creditsEarned: 0, cargoCount: 0, relicsFound: [], telemetrySamples: [], decoysUsed: 0 };
+  assert.equal((await api.completeDive(dive)).profile.hullScars, 1);
+  assert.equal((await new AbyssApi().getProfile()).profile.hullScars, 1);
+  assert.equal((await api.completeDive({ ...dive, outcome: 'ABORTED' })).profile.hullScars, 1);
+  assert.equal((await api.service('restock')).profile.hullScars, 1);
+  assert.equal((await api.service('full')).profile.hullScars, 0);
+  assert.equal((await new AbyssApi().getProfile()).profile.hullScars, 0);
 });

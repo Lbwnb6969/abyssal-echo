@@ -15,6 +15,12 @@ export const STRATA = [
     waterTop: '#09091b', waterBottom: '#020309', rockColor: '#1c182b', rockHighlight: '#483655', accentColor: '#daa9ff', ambientLight: 0.025 },
 ];
 
+export const hullScarCount = count => Number.isFinite(count) ? Math.max(0, Math.min(6, Math.trunc(count))) : 0;
+export function scarsAfterDive(previous, dive, maxHull) {
+  const damaged = dive.hullRemaining < maxHull * 0.4 || dive.breachesSustained >= 2;
+  return hullScarCount(hullScarCount(previous) + Number(dive.outcome === 'EXTRACTED' && damaged));
+}
+
 export const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 export const getStratumAtDepth = depth => STRATA.find(s => depth < s.maxDepth) ?? STRATA[3];
 
