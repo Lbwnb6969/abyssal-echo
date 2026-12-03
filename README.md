@@ -5,7 +5,7 @@
 ## 快速启动
 
 ```bash
-cd C:\Users\Administrator\.gemini\antigravity\scratch\abyssal-echo
+cd C:\Users\Administrator\Desktop\mIDDLEFILE\Antigravity\abyssal-echo
 node server/server.js
 ```
 
