@@ -23,6 +23,7 @@
           <p class="title-subtitle">深渊回响 <small>·</small> 潜钟09</p>
           <nav class="title-actions" aria-label="航次选择">
             <button class="launch-button" type="button" data-action="dive"><span>下潜探索 <small>BEGIN DIVE</small></span><i aria-hidden="true">↓</i></button>
+            <button class="trim-button coop-entry-button" type="button" data-action="coop"><span>联机编队 <small>CO-OP FLEET</small></span><i aria-hidden="true">◈</i></button>
             <button class="trim-button" type="button" data-action="daily"><span>每日海沟 <small>DAILY TRENCH</small></span><i aria-hidden="true">↘</i></button>
             <button class="trim-button" type="button" data-action="drydock"><span>干船坞 <small>DRYDOCK</small></span><i aria-hidden="true">↗</i></button>
           </nav>
@@ -37,6 +38,7 @@
       <header class="cockpit-header">
         <div class="wordmark"><span class="insignia" aria-hidden="true"></span><span>潜钟09 <small>BATHYSPHERE / 09</small></span></div>
         <div id="dive-mode" class="dive-mode mono"></div>
+        <div id="fleet-strip" class="fleet-strip" aria-label="编队遥测" hidden></div>
         <div class="cockpit-actions">
           <button class="trim-button mute-button" type="button" data-action="mute" aria-pressed="false"><kbd>M</kbd> <span>音频 AUDIO</span></button>
           <button class="trim-button" type="button" data-action="pause"><kbd>ESC</kbd> 暂停</button>
@@ -69,6 +71,13 @@
               <span class="rim-pip buoy-pip" hidden><i aria-hidden="true"></i><span></span></span>
               <span class="rim-pip choir-pip" hidden><i aria-hidden="true"></i><span></span></span>
               <span class="rim-pip waypoint-pip" hidden><i aria-hidden="true"></i><span></span></span>
+              <span class="rim-pip sos-pip" hidden><i aria-hidden="true"></i><span></span></span>
+            </div>
+            <div id="fleet-radio" class="fleet-radio" aria-label="编队战术无线电" hidden>
+              <button type="button" class="radio-btn" data-command="fleetPing" data-kind="gather" title="发送集结信号 [T]"><kbd>T</kbd> 集结</button>
+              <button type="button" class="radio-btn danger" data-command="fleetPing" data-kind="danger" title="发送危险警报">⚠ 危险</button>
+              <button type="button" class="radio-btn salvage" data-command="fleetPing" data-kind="salvage" title="标记矿脉/密封舱">◆ 发现</button>
+              <button type="button" class="radio-btn return" data-command="fleetPing" data-kind="return" title="建议全队返航">↑ 返航</button>
             </div>
             <span id="scope-readout" class="scope-readout mono"></span>
             <button id="dock-button" type="button" class="dock-button" data-command="dock" hidden><kbd>R</kbd> 对接船坞 <small>DOCK</small></button>
@@ -115,9 +124,11 @@
           <div class="manifest-metrics" id="manifest-metrics"></div>
           <div class="manifest-chart chart-frame"><canvas id="manifest-chart" aria-label="本次下潜深度和船体曲线"></canvas></div>
           <div class="manifest-relics" id="manifest-relics"></div>
+          <div id="manifest-fleet" class="manifest-fleet" hidden></div>
           <div id="manifest-bounties" class="manifest-bounties" role="status" hidden></div>
           <p id="manifest-notice" class="notice" role="status"></p>
           <footer class="manifest-actions">
+            <button id="manifest-lobby-btn" class="launch-button" type="button" data-action="coop-lobby" hidden>返回编队大厅 <small>FLEET LOBBY</small></button>
             <button class="launch-button" type="button" data-action="drydock">进入干船坞 <small>DRYDOCK</small></button>
             <button class="trim-button" type="button" data-action="again">再次下潜 <small>DIVE AGAIN</small></button>
           </footer>
@@ -147,6 +158,7 @@
         </div>
         <p id="dock-notice" class="notice" role="status"></p>
         <div class="dock-launch">
+          <button class="trim-button" type="button" data-action="coop">联机编队 <small>CO-OP</small></button>
           <button class="trim-button" type="button" data-action="daily">每日海沟 <small>DAILY TRENCH</small></button>
           <button class="launch-button" type="button" data-action="dive">下潜探索 <small>DIVE</small> <i aria-hidden="true">↓</i></button>
         </div>
@@ -202,6 +214,71 @@
             <div id="daily-seed" class="daily-seed mono"></div>
             <div id="leaderboard" class="dock-log"></div>
           </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="coop-screen" class="screen coop-screen" aria-label="深渊联机编队大厅" hidden>
+      <header class="dock-topbar">
+        <div class="wordmark"><span class="insignia" aria-hidden="true"></span><span>潜钟编队 <small>FLEET OPERATIONS</small></span></div>
+        <div class="dock-top-actions">
+          <span id="coop-ws-status" class="connection" data-status="connecting"><i class="led"></i><span>连接中 LINKING</span></span>
+          <button class="trim-button mute-button" type="button" data-action="mute" aria-pressed="false"><kbd>M</kbd> <span>音频 AUDIO</span></button>
+          <button class="trim-button" type="button" data-action="drydock">干船坞 <small>DRYDOCK</small></button>
+          <button class="trim-button" type="button" data-action="title">返回主界面 <small>MENU</small></button>
+        </div>
+      </header>
+      <div class="dock-heading">
+        <div><p class="eyebrow"><i></i> MULTI-BATHYSPHERE CO-OP · 2–4 PILOTS</p><h2>深渊编队大厅 <small>FLEET LOBBY</small></h2></div>
+        <p id="coop-notice" class="notice" role="status"></p>
+      </div>
+      <div class="coop-layout">
+        <aside class="coop-dispatch panel">
+          <h3>编队调度 <small>DISPATCH</small></h3>
+          <label class="coop-field">
+            <span>潜航员代号 <small>CALLSIGN / NAME</small></span>
+            <input id="coop-pilot-name" type="text" maxlength="24" placeholder="输入呼号（如：深潜者09）">
+          </label>
+          <div class="coop-card">
+            <div class="coop-card-head"><strong>建立编队房间</strong><small>CREATE FLEET</small></div>
+            <div class="coop-mode-row">
+              <button type="button" class="trim-button" data-coop-mode="standard" aria-pressed="true">自由海沟 <small>STANDARD</small></button>
+              <button type="button" class="trim-button" data-coop-mode="daily" aria-pressed="false">每日海沟 <small>DAILY</small></button>
+            </div>
+            <label class="coop-field compact">
+              <span>海沟种子（可选）<small>OPTIONAL SEED</small></span>
+              <input id="coop-seed-input" type="text" maxlength="64" placeholder="留空自动生成随机海沟">
+            </label>
+            <button id="coop-create-btn" type="button" class="launch-button">建立编队房间 <small>CREATE ROOM</small></button>
+          </div>
+          <div class="coop-card">
+            <div class="coop-card-head"><strong>按房号加入</strong><small>JOIN BY CODE</small></div>
+            <div class="coop-join-row">
+              <input id="coop-join-code" class="mono" type="text" maxlength="4" placeholder="4位房号">
+              <button id="coop-join-btn" type="button" class="trim-button">接入编队 <small>JOIN</small></button>
+            </div>
+          </div>
+          <div class="coop-open-panel">
+            <div class="coop-card-head">
+              <strong>活跃编队扫描 <small>OPEN ROOMS</small></strong>
+              <button id="coop-refresh-btn" type="button" class="trim-button">刷新 <small>SCAN</small></button>
+            </div>
+            <div id="coop-open-rooms" class="dock-log"></div>
+          </div>
+        </aside>
+
+        <section class="coop-berth-deck panel">
+          <header id="coop-room-header" class="coop-room-header">
+            <h3 id="coop-room-code" class="mono">未入队 · STANDBY</h3>
+            <button id="coop-copy-code" type="button" class="trim-button" hidden>复制房号 <small>COPY</small></button>
+          </header>
+          <div id="coop-sea-banner" class="coop-sea-banner"></div>
+          <div id="coop-berths" class="berths-grid"></div>
+          <footer class="coop-deck-footer">
+            <button id="coop-leave-btn" type="button" class="trim-button" hidden>离开房间 <small>LEAVE</small></button>
+            <button id="coop-ready-btn" type="button" class="trim-button" aria-pressed="false" hidden>准备就绪 <small>READY</small></button>
+            <button id="coop-launch-btn" type="button" class="launch-button" hidden>联合下潜 <small>LAUNCH FLEET</small> <i aria-hidden="true">↓</i></button>
+          </footer>
         </section>
       </div>
     </section>

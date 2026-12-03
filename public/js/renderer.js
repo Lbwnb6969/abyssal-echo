@@ -10,7 +10,8 @@ const mix = (a, b, t) => a + (b - a) * t;
 const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const water = STRATA.map(s => ({ ...s, top: rgb(s.waterTop), bottom: rgb(s.waterBottom) }));
 const hydrophones = { veil: '#6be8c9', sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', predator: '#ff384c',
-  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', beacon: '#ffcf66', choir: '#ffe68c' };
+  leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', beacon: '#ffcf66', choir: '#ffe68c',
+  ally: '#68d6c2', ally_sos: '#ff495c' };
 const echoColors = { SIPHONOPHORE: hydrophones.veil, relic: '#ffe28d', choir_heart: hydrophones.choir, vault: '#dbac6c', beacon: hydrophones.beacon };
 
 const serene = rgb('#5cf0d0'), agitated = rgb('#ff68b4');
@@ -191,13 +192,28 @@ export class AbyssRenderer {
     for (const c of creatures) if (this.visible(c, c.type === 'LEVIATHAN' ? 240 : 60)) this.creature(ctx, c, time);
     for (const d of decoys) if (this.visible(d, 140)) this.flare(ctx, d, time);
     this.reel(ctx, snapshot);
-    const cutVault = sub.cuttingVault && snapshot.vaults?.find(v => v.id === sub.cutterTarget?.id);
-    this.vessel(ctx, sub, time, cutVault);
+    const peers = snapshot.peers ?? [];
+    const myPeer = snapshot.myPeer ?? peers.find(p => p.id === snapshot.myPilotId);
+    for (const peer of peers) {
+      if (peer.id === snapshot.myPilotId || peer.status === 'EXTRACTED' || peer.status === 'DESTROYED') continue;
+      if (!this.visible(peer, 90)) continue;
+      const peerCutVault = peer.cuttingVault && snapshot.vaults?.find(v => v.id === peer.cutterTarget?.id);
+      this.vessel(ctx, { ...peer, throttle: Math.min(1, Math.hypot(peer.vx || 0, peer.vy || 0) / 140) }, time, peerCutVault,
+        { accent: peer.color, callsign: peer.callsign, downed: peer.status === 'DOWNED', rescueProgress: peer.rescueProgress, downedTimer: peer.downedTimer });
+    }
+    if (!myPeer || (myPeer.status !== 'EXTRACTED' && myPeer.status !== 'DESTROYED')) {
+      const cutVault = sub.cuttingVault && snapshot.vaults?.find(v => v.id === sub.cutterTarget?.id);
+      this.vessel(ctx, sub, time, cutVault, myPeer
+        ? { accent: myPeer.color, callsign: peers.length > 1 ? myPeer.callsign : null, downed: myPeer.status === 'DOWNED', rescueProgress: myPeer.rescueProgress, downedTimer: myPeer.downedTimer }
+        : null);
+    }
+    this.rescueBeams(ctx, peers, time);
     this.particles(ctx, particles);
     this.lighting(ctx, snapshot);
     this.discharges(ctx, snapshot);
     this.sonar(ctx, snapshot);
-    if (sub.aimTarget) this.targetLock(ctx, sub.aimTarget, time);
+    if (snapshot.fleetPings?.length) this.fleetPings(ctx, snapshot.fleetPings, time);
+    if (sub.aimTarget && (!myPeer || myPeer.status === 'ACTIVE')) this.targetLock(ctx, sub.aimTarget, time);
     this.screen(ctx);
     this.glass(ctx, snapshot, sim.canDock());
   }
@@ -1005,7 +1021,7 @@ export class AbyssRenderer {
     }
   }
 
-  vessel(ctx, sub, t, cutVault) {
+  vessel(ctx, sub, t, cutVault, fleet = null) {
     const { x, y, aimAngle: a, throttle, silentRunning, lightActive, cutterTarget } = sub;
     ctx.save();
     ctx.translate(x, y);
@@ -1055,7 +1071,7 @@ export class AbyssRenderer {
     hull.addColorStop(0.78, '#695335');
     hull.addColorStop(1, '#2b2924');
     circle(ctx, 0, 0, 22, hull, '#251e17', 2.7);
-    circle(ctx, 0, 0, 20.3, null, '#dfb065', 0.8);
+    circle(ctx, 0, 0, 20.3, null, fleet?.accent || '#dfb065', fleet?.accent ? 1.7 : 0.8);
     line(ctx, '#443726', 0.85, [-19, 5], [-13, 11], [12, 11], [20, 5]);
     for (let i = 0; i < 14; i++) {
       const angle = i * TAU / 14;
@@ -1139,6 +1155,94 @@ export class AbyssRenderer {
       }
       ctx.restore();
     }
+    if (fleet?.callsign || fleet?.downed) {
+      ctx.save();
+      ctx.rotate(-(sub.tilt || 0));
+      if (fleet.downed) {
+        const sosOn = Math.sin(t * 9) > -0.2;
+        if (sosOn) glow(ctx, 0, 0, 42, '#ff495c78', '#ff7b3d28', '#ff384c00');
+        circle(ctx, 0, 0, 28, null, sosOn ? '#ff6370' : '#852e3a', 1.6);
+        if (fleet.rescueProgress > 0) {
+          ctx.beginPath();
+          ctx.arc(0, 0, 32, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(fleet.rescueProgress, 0, 1));
+          ctx.strokeStyle = '#ffdf86';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+      }
+      const tag = fleet.downed
+        ? (fleet.callsign || 'SOS') + ' · SOS ' + Math.ceil(fleet.downedTimer || 0) + 's'
+        : fleet.callsign;
+      ctx.font = 'bold 9px Consolas, monospace';
+      const tw = ctx.measureText(tag).width + 10;
+      ctx.fillStyle = fleet.downed ? 'rgba(42, 10, 16, 0.9)' : 'rgba(9, 20, 24, 0.84)';
+      ctx.fillRect(-tw / 2, -41, tw, 13);
+      ctx.strokeStyle = fleet.downed ? '#ff6370aa' : (fleet.accent || '#dfb065') + 'aa';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-tw / 2 + 0.5, -40.5, tw - 1, 12);
+      ctx.fillStyle = fleet.downed ? '#ffb3ba' : (fleet.accent || '#f4d58d');
+      ctx.textAlign = 'center';
+      ctx.fillText(tag, 0, -31.5);
+      ctx.textAlign = 'left';
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  rescueBeams(ctx, peers, t) {
+    if (!peers?.length) return;
+    const byId = new Map(peers.map(p => [p.id, p]));
+    for (const p of peers) {
+      if (!p.rescuingTargetId) continue;
+      const target = byId.get(p.rescuingTargetId);
+      if (!target) continue;
+      ctx.save();
+      arcWire(ctx, p.x, p.y, target.x, target.y, Math.floor(t * 42), 5);
+      ctx.strokeStyle = '#ffbe5566';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.strokeStyle = '#fff0b8';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      glow(ctx, target.x, target.y, 24, '#ffe9a8cc', '#ff9d3b44', '#ff852800');
+      ctx.restore();
+    }
+  }
+
+  fleetPings(ctx, pings, t) {
+    const palette = {
+      gather: ['#63ead4', '集结'],
+      danger: ['#ff4e62', '危险'],
+      salvage: ['#ffd77a', '发现'],
+      return: ['#ffb35c', '返航'],
+    };
+    ctx.save();
+    for (const p of pings) {
+      if (!this.visible(p, 95)) continue;
+      const [color, zh] = palette[p.kind] ?? palette.gather;
+      const fade = clamp(1 - p.age / p.maxAge, 0, 1);
+      const pulse = fract(p.age * 1.15);
+      ctx.globalAlpha = fade;
+      circle(ctx, p.x, p.y, 12 + pulse * 48, null, color + '88', 1.5);
+      circle(ctx, p.x, p.y, 11, 'rgba(7, 19, 24, 0.72)', color, 1.8);
+      if (p.kind === 'danger') {
+        line(ctx, color, 1.8, [p.x, p.y - 7], [p.x + 6.5, p.y + 5], [p.x - 6.5, p.y + 5], [p.x, p.y - 7]);
+      } else {
+        line(ctx, color, 1.5, [p.x, p.y - 6], [p.x + 6, p.y], [p.x, p.y + 6], [p.x - 6, p.y], [p.x, p.y - 6]);
+      }
+      const label = (p.callsign || 'B-09') + ' · ' + zh;
+      ctx.font = 'bold 9px Consolas, monospace';
+      const w = ctx.measureText(label).width + 10;
+      ctx.fillStyle = 'rgba(7, 19, 24, 0.88)';
+      ctx.fillRect(p.x - w / 2, p.y - 29, w, 13);
+      ctx.strokeStyle = color + 'aa';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(p.x - w / 2 + 0.5, p.y - 28.5, w - 1, 12);
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, p.x, p.y - 19.5);
+      ctx.textAlign = 'left';
+    }
     ctx.restore();
   }
 
@@ -1203,7 +1307,30 @@ export class AbyssRenderer {
       dark.fillStyle = falloff;
       dark.fill();
     }
+    const peerLights = (snapshot.peers ?? []).filter(p => p.id !== snapshot.myPilotId && p.status === 'ACTIVE' && p.lightState?.active && p.lightPolygon?.length > 1);
+    for (const peer of peerLights) {
+      const falloff = dark.createRadialGradient(peer.x, peer.y, 9, peer.x, peer.y, peer.lightState.range);
+      falloff.addColorStop(0, 'rgba(0,0,0,' + (0.74 + peer.lightState.brightness * 0.2) + ')');
+      falloff.addColorStop(0.45, 'rgba(0,0,0,' + peer.lightState.brightness * 0.85 + ')');
+      falloff.addColorStop(1, 'rgba(0,0,0,0)');
+      dark.beginPath();
+      dark.moveTo(peer.x, peer.y);
+      for (const pt of peer.lightPolygon) dark.lineTo(pt.x, pt.y);
+      dark.closePath();
+      dark.fillStyle = falloff;
+      dark.fill();
+    }
     const lamps = [{ x: sub.x, y: sub.y, r: 66, inner: 0.96, outer: 0.68, color: '255,166,75' }];
+    for (const peer of snapshot.peers ?? []) {
+      if (peer.id === snapshot.myPilotId || peer.status === 'EXTRACTED' || peer.status === 'DESTROYED') continue;
+      if (!this.visible(peer, 110)) continue;
+      if (peer.status === 'DOWNED') {
+        const pulse = Math.sin(time * 9) > -0.2 ? 0.92 : 0.35;
+        lamps.push({ x: peer.x, y: peer.y, r: 64, inner: pulse, outer: pulse * 0.45, color: '255,73,92' });
+      } else {
+        lamps.push({ x: peer.x, y: peer.y, r: 62, inner: 0.9, outer: 0.56, color: '140,224,205' });
+      }
+    }
     if (this.visible(DOCK_ZONE, 170)) {
       for (const off of [-68, 68]) lamps.push({ x: DOCK_ZONE.x + off, y: DOCK_ZONE.y + 10, r: 104, inner: 0.68, outer: 0.32, color: '255,165,69' });
     }
@@ -1279,6 +1406,21 @@ export class AbyssRenderer {
       for (const c of snapshot.currents ?? []) {
         if (Math.hypot(c.x - sub.x, c.y - sub.y) < range + Math.hypot(c.width, c.height) / 2) this.current(ctx, c, sub, time, lightState);
       }
+      ctx.restore();
+    }
+    for (const peer of peerLights) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(peer.x, peer.y);
+      for (const pt of peer.lightPolygon) ctx.lineTo(pt.x, pt.y);
+      ctx.closePath();
+      ctx.clip();
+      const beam = ctx.createRadialGradient(peer.x, peer.y, 8, peer.x, peer.y, peer.lightState.range);
+      beam.addColorStop(0, 'rgba(210,248,232,' + peer.lightState.brightness * 0.24 + ')');
+      beam.addColorStop(0.44, 'rgba(182,226,216,' + peer.lightState.brightness * 0.1 + ')');
+      beam.addColorStop(1, 'rgba(160,218,205,0)');
+      ctx.fillStyle = beam;
+      ctx.fill();
       ctx.restore();
     }
     for (const l of lamps) glow(ctx, l.x, l.y, l.r * 0.78, 'rgba(' + l.color + ',0.15)', 'rgba(' + l.color + ',0.04)', 'rgba(' + l.color + ',0)');
@@ -1453,7 +1595,7 @@ export class AbyssRenderer {
     ctx.restore();
   }
 
-  glass(ctx, { sub, stats, bearings, time }, canDock) {
+  glass(ctx, { sub, stats, bearings, time, myPeer }, canDock) {
     const { width: w, height: h } = this, x = w / 2, y = h / 2;
     const rx = x * 0.981, ry = y * 0.953;
     ctx.save();
@@ -1502,6 +1644,9 @@ export class AbyssRenderer {
       const sag = (1 - sub.cabinPower) * (0.72 + 0.2 * Math.sin(time * 19) + 0.08 * Math.sin(time * 37));
       edgeTint('0,2,5', sag * 0.9, 0.12);
       glow(ctx, -0.73, -0.65, 0.58, 'rgba(184,49,29,' + sag * 0.28 + ')', 'rgba(145,39,25,' + sag * 0.12 + ')');
+    }
+    if (myPeer?.status === 'DOWNED') {
+      edgeTint('195,30,48', 0.34 + 0.18 * Math.abs(Math.sin(time * 5)), 0.35);
     }
     ctx.restore();
     ctx.beginPath();

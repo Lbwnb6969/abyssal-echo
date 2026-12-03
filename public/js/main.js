@@ -1,33 +1,41 @@
 import { AbyssSimulation } from './engine/simulation.js';
-import { BOUNTY_DEFS, CHOIR_HEART_DEF, RELIC_DEFS } from './engine/constants.js';
+import { BOUNTY_DEFS, CHOIR_HEART_DEF, RELIC_DEFS, clamp } from './engine/constants.js';
 import { AbyssApi } from './api.js';
 import { AbyssAudioEngine } from './audio.js';
 import { AbyssRenderer } from './renderer.js';
 import { CockpitController } from './cockpit.js';
 import { DrydockController, drawTelemetry, durationText, outcomes } from './drydock.js';
+import { CoopClient } from './coop-client.js';
+import { CoopLobbyController } from './coop-ui.js';
 
 const get = selector => document.querySelector(selector);
 const app = get('#app');
 const playScreen = get('#play-screen');
 const titleScreen = get('#title-screen');
 const drydockScreen = get('#drydock-screen');
+const coopScreen = get('#coop-screen');
 const pauseOverlay = get('#pause-overlay');
 const summaryOverlay = get('#summary-overlay');
 const titleNotice = get('#title-notice');
 const manifestNotice = get('#manifest-notice');
 const manifestChart = get('#manifest-chart');
 const manifestBounties = get('#manifest-bounties');
+const manifestFleet = get('#manifest-fleet');
+const manifestLobbyBtn = get('#manifest-lobby-btn');
+const manifestAgainBtn = summaryOverlay.querySelector('[data-action="again"]');
 const canvas = get('#ocean');
 const api = new AbyssApi();
 const audio = new AbyssAudioEngine();
 const renderer = new AbyssRenderer(canvas);
 const cockpit = new CockpitController(get('#cockpit'), command);
 const drydock = new DrydockController(drydockScreen, api, audio);
+const coop = new CoopClient();
+const coopLobby = new CoopLobbyController(coopScreen, coop, api, audio);
 const keys = new Set();
 const movement = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 const bindings = {
   Space: 'ping', KeyF: 'decoy', KeyQ: 'silent', KeyL: 'light', KeyE: 'pump', KeyR: 'dock',
-  KeyX: 'emp', KeyB: 'ballast', KeyG: 'beacon', KeyJ: 'jettison', Tab: 'chart',
+  KeyX: 'emp', KeyB: 'ballast', KeyG: 'beacon', KeyJ: 'jettison', KeyT: 'fleetPing', Tab: 'chart',
   Digit1: 'balanced', Digit2: 'full', Digit3: 'stealth',
 };
 const presets = {
@@ -40,6 +48,8 @@ const losses = { HULL_BREACHED: '船体失压 · HULL FAILURE', CRUSHED_BY_PRESS
 
 let state = 'TITLE';
 let sim = null;
+let coopActive = false;
+let coopTrimTarget = 0;
 let snapshot = null;
 let manifest = null;
 let lastTime = performance.now();
@@ -52,13 +62,21 @@ let manifestSave = null;
 let saveFailed = false;
 let diveTransition = 0;
 
-const piloting = () => state === 'PLAYING' && !paused && sim?.status === 'ACTIVE';
+const personalEvents = new Set([
+  'HARVEST_COMPLETE', 'CARGO_JETTISONED', 'BREACH_OPENED', 'BREACH_SEALED',
+  'HULL_IMPACT', 'HULL_CREAK', 'THERMAL_TRIP', 'EEL_ZAP', 'LANDMARK_DISCOVERED',
+  'REEL_LOCK', 'SWITCH_CLICK', 'SIPHONOPHORE_STING', 'SUB_DESTROYED',
+]);
+
+const piloting = () => state === 'PLAYING' && !paused && (coopActive ? !!coop.currSnapshot : sim?.status === 'ACTIVE');
 
 function setState(next) {
+  if (state === 'COOP' && next !== 'COOP') coopLobby.leave();
   state = next;
   app.dataset.state = next;
   titleScreen.hidden = next !== 'TITLE';
   drydockScreen.hidden = next !== 'DRYDOCK';
+  coopScreen.hidden = next !== 'COOP';
   playScreen.hidden = !['PLAYING', 'SUMMARY_OVERLAY'].includes(next);
   summaryOverlay.hidden = next !== 'SUMMARY_OVERLAY';
   paused = false;
@@ -80,6 +98,7 @@ function clearControls() {
   pointer = null;
   renderer.pointer = null;
   sim?.setInput({ moveX: 0, moveY: 0, firingCutter: false });
+  if (coopActive) coop.sendInput({ moveX: 0, moveY: 0, aimAngle: aim, firingCutter: false }, performance.now() + 999);
 }
 
 function currentNotice() {
@@ -103,6 +122,7 @@ async function launch(mode, profileOverride = null) {
       drydock.notice.textContent = '请先修复船体 · HULL SERVICE REQUIRED';
       return;
     }
+    coopActive = false;
     const seed = daily?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0];
     sim = new AbyssSimulation({ seed, mode, upgrades: profile.upgrades, hull: profile.hull, hullScars: profile.hullScars, decoys: profile.decoys });
     snapshot = sim.getStateSnapshot();
@@ -142,6 +162,56 @@ async function openDrydock(profile) {
   await drydock.enter(profile);
 }
 
+async function openCoopLobby(profile = null) {
+  setState('COOP');
+  audio.playUiClick();
+  await coopLobby.enter(profile);
+}
+
+coop.addEventListener('divestarted', ({ detail }) => {
+  coopActive = true;
+  coopTrimTarget = 0;
+  sim = null;
+  snapshot = detail.snapshot;
+  aim = snapshot.sub.aimAngle;
+  renderer.glitchUntil = 0;
+  cockpit.reset(coop.world);
+  diveTransition = 1;
+  renderer.setDiveTransition(1);
+  const code = coop.room?.code ? ' · 房号 ' + coop.room.code : '';
+  const seaLabel = snapshot.seaState?.zhName ? ' · ' + snapshot.seaState.zhName : '';
+  get('#dive-mode').textContent = '联机编队' + code + seaLabel;
+  setState('PLAYING');
+  void canvas.getBoundingClientRect();
+  const resized = renderer.resize();
+  cockpit.update(snapshot, coop.canDock(), 0);
+  renderer.render(coop, snapshot);
+  if (!resized) {
+    requestAnimationFrame(() => {
+      if (state !== 'PLAYING' || !coopActive) return;
+      renderer.resize();
+      renderer.render(coop, snapshot);
+    });
+  }
+  audio.playDiveSubmerge();
+  lastTime = performance.now();
+});
+
+coop.addEventListener('divefinished', ({ detail }) => {
+  if (state === 'PLAYING' && coopActive) {
+    audio.playDockHiss();
+    endDive(detail.summary);
+  }
+});
+
+coop.addEventListener('disconnected', () => {
+  if (state === 'PLAYING' && coopActive) {
+    coopActive = false;
+    setState('COOP');
+    coopLobby.setNotice('联机连接中断，已返回编队大厅 · CONNECTION LOST');
+  }
+});
+
 function syncMute() {
   const muted = audio.isMuted();
   for (const button of document.querySelectorAll('[data-action="mute"]')) {
@@ -170,8 +240,49 @@ function togglePause() {
   lastTime = performance.now();
 }
 
+function pointerWorldPoint() {
+  if (!snapshot) return { x: 1200, y: 120 };
+  if (!renderer.pointer || !renderer.zoom) return { x: snapshot.sub.x, y: snapshot.sub.y };
+  return {
+    x: snapshot.camera.x + (renderer.pointer.x - renderer.width / 2) / renderer.zoom,
+    y: snapshot.camera.y + (renderer.pointer.y - renderer.height / 2) / renderer.zoom,
+  };
+}
+
 function command(name, channel, value) {
+  if (name === 'spectate' && coopActive) {
+    coop.setSpectate(channel);
+    audio.playUiClick();
+    return;
+  }
   if (!piloting()) return;
+  if (coopActive) {
+    if (name === 'chart') { cockpit.toggleChart(); return; }
+    if (name === 'fleetPing') {
+      const pt = pointerWorldPoint();
+      coop.sendCommand('fleetPing', { kind: typeof channel === 'string' ? channel : 'gather', x: pt.x, y: pt.y });
+      return;
+    }
+    if (name === 'decoy') { coop.sendCommand('decoy', { angle: aim }); return; }
+    if (name === 'jettison') { coop.sendCommand('jettison', { index: Number.isInteger(channel) ? channel : -1 }); return; }
+    if (name === 'waypoint') { coop.sendCommand('waypoint', { x: channel, y: value }); return; }
+    if (name === 'clearWaypoint') { coop.sendCommand('clearWaypoint'); return; }
+    if (name === 'power') {
+      coop.sendCommand('power', { channel, value });
+      cockpit.setPreset(null);
+      return;
+    }
+    if (Object.hasOwn(presets, name)) {
+      for (const [ch, val] of Object.entries(presets[name])) coop.sendCommand('power', { channel: ch, value: val });
+      cockpit.setPreset(name);
+      audio.playUiClick();
+      return;
+    }
+    if (['dock', 'ping', 'emp', 'ballast', 'beacon', 'silent', 'light', 'pump'].includes(name)) {
+      coop.sendCommand(name);
+    }
+    return;
+  }
   if (name === 'dock') {
     const summary = sim.extractAndFinish();
     if (summary) {
@@ -217,6 +328,18 @@ function fillManifest(summary) {
   get('#manifest-relics').textContent = summary.outcome === 'DESTROYED'
     ? losses[summary.causeOfLoss] ?? '船体失事 · VESSEL LOST'
     : '遗物 RELICS  /  ' + (relics.length ? relics.map(relic => relic.zhName).join(' · ') : '—');
+  const fleet = Array.isArray(summary.fleetSummaries) ? summary.fleetSummaries : [];
+  manifestFleet.hidden = !fleet.length;
+  manifestLobbyBtn.hidden = !coopActive;
+  manifestAgainBtn.hidden = coopActive;
+  if (fleet.length) {
+    const bonus = summary.coopBonusCredits > 0 ? '<div class="fleet-bonus">编队协同分红 CO-OP BONUS <b>+' + summary.coopBonusCredits + ' CR</b></div>' : '';
+    manifestFleet.innerHTML = bonus + '<div class="fleet-summary-rows">' + fleet.map(f =>
+      '<div class="fleet-summary-row"><span class="berth-dot" style="--dot:' + f.color + '"></span><strong>' + f.callsign + ' · ' + f.name + '</strong>' +
+      '<span class="mono">' + Math.round(f.maxDepth || 0) + 'm</span><span class="mono">+' + (f.cargoValue || 0) + ' CR</span>' +
+      '<small>' + (outcomes[f.outcome]?.[0] ?? f.outcome) + '</small></div>'
+    ).join('') + '</div>';
+  }
 }
 
 function fillManifestBounties(completed, credits) {
@@ -238,7 +361,8 @@ function fillManifestBounties(completed, credits) {
 }
 
 function recordFinalSample(summary) {
-  const sub = sim.sub;
+  const sub = coopActive ? snapshot?.sub : sim?.sub;
+  if (!sub) return;
   const final = { t: summary.durationSec, depth: sub.depthMeters, hull: sub.hull, noiseDb: sub.noiseDb };
   if (summary.telemetrySamples.at(-1)?.t === final.t) summary.telemetrySamples[summary.telemetrySamples.length - 1] = final;
   else summary.telemetrySamples.push(final);
@@ -267,15 +391,21 @@ function endDive(summary) {
   saveManifest();
   setState('SUMMARY_OVERLAY');
   fillManifest(manifest);
-  drawTelemetry(manifestChart, manifest.telemetrySamples, sim.stats.maxHull);
-  summaryOverlay.querySelector('[data-action="drydock"]').focus();
+  drawTelemetry(manifestChart, manifest.telemetrySamples, coopActive ? snapshot?.stats?.maxHull : sim?.stats?.maxHull);
+  (coopActive ? manifestLobbyBtn : summaryOverlay.querySelector('[data-action="drydock"]')).focus();
 }
 
 async function leaveManifest(action) {
   if (busy) return;
   busy = true;
   const profile = await manifestSave;
-  if (action === 'drydock') {
+  if (action === 'coop-lobby') {
+    coopActive = false;
+    if (coop.room?.status === 'SUMMARY') coop.returnLobby();
+    await openCoopLobby(profile);
+    busy = false;
+  } else if (action === 'drydock') {
+    if (coopActive) { coopActive = false; coop.leaveRoom(); }
     const message = saveFailed ? manifestNotice.textContent : '';
     await openDrydock(profile);
     if (message) drydock.notice.textContent = message;
@@ -287,13 +417,21 @@ async function leaveManifest(action) {
 }
 
 function abortDive() {
+  if (coopActive) {
+    coopActive = false;
+    coop.leaveRoom();
+    openCoopLobby();
+    return;
+  }
   const summary = sim.getDiveSummary();
   summary.outcome = 'ABORTED';
   endDive(summary);
 }
 
 new ResizeObserver(() => {
-  if (state === 'SUMMARY_OVERLAY' && manifest) drawTelemetry(manifestChart, manifest.telemetrySamples, sim.stats.maxHull);
+  if (state === 'SUMMARY_OVERLAY' && manifest) {
+    drawTelemetry(manifestChart, manifest.telemetrySamples, coopActive ? snapshot?.stats?.maxHull : sim?.stats?.maxHull);
+  }
 }).observe(manifestChart.parentElement);
 
 app.addEventListener('click', async event => {
@@ -302,12 +440,17 @@ app.addEventListener('click', async event => {
   if (action === 'mute') { toggleMute(); return; }
   if (action === 'pause') { togglePause(); return; }
   if (busy) return;
-  if (state === 'SUMMARY_OVERLAY' && (action === 'drydock' || action === 'again')) {
+  if (state === 'SUMMARY_OVERLAY' && (action === 'drydock' || action === 'again' || action === 'coop-lobby')) {
     await leaveManifest(action);
+  } else if (action === 'coop') {
+    busy = true;
+    await openCoopLobby();
+    busy = false;
   } else if (action === 'dive' || action === 'daily') {
     audio.playUiClick();
     await launch(action === 'daily' ? 'daily' : 'standard');
   } else if (action === 'drydock') {
+    if (coop.room) coop.leaveRoom();
     busy = true;
     await openDrydock();
     busy = false;
@@ -316,10 +459,18 @@ app.addEventListener('click', async event => {
     abortDive();
   } else if (action === 'title') {
     audio.playUiClick();
+    if (coopActive) {
+      coopActive = false;
+      coop.leaveRoom();
+      setState('TITLE');
+      titleScreen.querySelector('[data-action="dive"]').focus();
+      return;
+    }
+    if (coop.room) coop.leaveRoom();
     let message = '';
-    const canLeaveWithoutLogging = paused && sim.canDock() && sim.sub.cargo.length === 0
+    const canLeaveWithoutLogging = paused && sim?.canDock() && sim.sub.cargo.length === 0
       && sim.maxDepth < 25 && sim.sub.decoysUsed === 0;
-    if (paused && !canLeaveWithoutLogging) {
+    if (paused && sim && !canLeaveWithoutLogging) {
       abortDive();
       busy = true;
       await manifestSave;
@@ -344,11 +495,16 @@ document.addEventListener('keydown', event => {
     if (!event.repeat) togglePause();
     return;
   }
-  if (!piloting() || event.target.matches('input[type="range"]') && event.code.startsWith('Arrow')) return;
+  if (!piloting() || event.target.matches('input, textarea')) return;
   if (event.code === 'KeyC' || event.code === 'KeyV') {
     event.preventDefault();
     const neutral = event.shiftKey && event.code === 'KeyC';
-    sim.setBuoyancyTrim(neutral ? 0 : sim.trimTarget + (event.code === 'KeyC' ? 0.2 : -0.2));
+    if (coopActive) {
+      coopTrimTarget = neutral ? 0 : clamp(coopTrimTarget + (event.code === 'KeyC' ? 0.2 : -0.2), -1, 1);
+      coop.sendCommand('trim', { value: coopTrimTarget });
+    } else {
+      sim.setBuoyancyTrim(neutral ? 0 : sim.trimTarget + (event.code === 'KeyC' ? 0.2 : -0.2));
+    }
   } else if (movement.has(event.code)) {
     event.preventDefault();
     keys.add(event.code);
@@ -411,6 +567,32 @@ function frame(now) {
   const transitioning = diveTransition > 0;
   diveTransition = Math.max(0, diveTransition - elapsed);
   renderer.setDiveTransition(diveTransition);
+  if (coopActive) {
+    if (!paused) {
+      if (pointer) aimFromPointer();
+      const myStatus = snapshot?.myPeer?.status;
+      if (!myStatus || myStatus === 'ACTIVE') {
+        coop.sendInput({
+          moveX: axis('KeyD', 'ArrowRight', 'KeyA', 'ArrowLeft'),
+          moveY: axis('KeyS', 'ArrowDown', 'KeyW', 'ArrowUp'),
+          aimAngle: aim,
+          firingCutter: cutterPointer !== null,
+        }, now);
+      }
+    }
+    const nextSnap = coop.getInterpolatedSnapshot(now);
+    if (!nextSnap) return;
+    snapshot = nextSnap;
+    const rawEvents = coop.drainEvents();
+    const filtered = rawEvents.filter(e => !personalEvents.has(e.type) || !e.pilotId || e.pilotId === coop.clientId);
+    audio.handleEvents(filtered);
+    audio.update(snapshot, dt);
+    renderer.handleEvents(filtered, snapshot.time);
+    cockpit.handleEvents(filtered, snapshot.time);
+    renderer.render(coop, snapshot);
+    cockpit.update(snapshot, coop.canDock(), dt);
+    return;
+  }
   if (paused) {
     if (transitioning) renderer.render(sim, snapshot);
     return;

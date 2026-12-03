@@ -7,7 +7,9 @@ const samples = new Map([...SALVAGE_TYPES, ...RELIC_DEFS, CHOIR_HEART_DEF].map(d
 const bearingColors = {
   sos: '#f2bca2', vent: '#ff9749', relic: '#ffe386', choir: '#ffe386', beacon: '#ffcf66', predator: '#ff384c',
   leviathan_ping: '#ff384c', decoy: '#3cf2d8', harmonic: '#d394ff', veil: '#6be8c9',
+  ally: '#68d6c2', ally_sos: '#ff495c',
 };
+const fleetPingLabels = { gather: '集结', danger: '危险警报', salvage: '发现目标', return: '建议返航' };
 const landmarkMessages = {
   mooring_boom: ['母舰电文 // 发现系泊吊臂遗址 · 旧表层缆绳已断落', 'MOORING BOOM'],
   geothermal_rig: ['黑匣子截获 // 废弃地热钻台 · 裂管仍在排放高温蒸流', 'GEOTHERMAL RIG'],
@@ -351,6 +353,38 @@ class SonarChart {
     if (navWaypoint) this.drawMark(ctx, 'waypoint', px(navWaypoint.x), py(navWaypoint.y), miniature ? 3 : 6);
     if (!miniature) this.plot = { left, top, sx, sy, navWaypoint };
     for (const buoy of beacons) this.drawMark(ctx, 'beacon', px(buoy.x), py(buoy.y), miniature ? 2.8 : 4.8);
+    for (const signal of snapshot.fleetPings ?? []) {
+      const sxp = px(signal.x), syp = py(signal.y);
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - signal.age / signal.maxAge, 0.2, 1);
+      ctx.strokeStyle = signal.kind === 'danger' ? '#ff4e62' : '#63ead4';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(sxp, syp, miniature ? 4 : 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const peer of snapshot.peers ?? []) {
+      if (peer.id === snapshot.myPilotId || peer.status === 'EXTRACTED' || peer.status === 'DESTROYED') continue;
+      const peerX = px(peer.x), peerY = py(peer.y);
+      ctx.save();
+      ctx.translate(peerX, peerY);
+      if (peer.status === 'DOWNED') {
+        ctx.strokeStyle = '#ff495c';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, miniature ? 4.5 : 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = peer.status === 'DOWNED' ? '#ff6172' : (peer.color || '#68d6c2');
+      ctx.beginPath();
+      ctx.arc(0, 0, miniature ? 2.2 : 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (!miniature) {
+        ctx.fillText(peer.callsign || 'B-10', 6, 3);
+      }
+      ctx.restore();
+    }
     const dockX = px(DOCK_ZONE.x), dockY = Math.max(top + 7, py(DOCK_ZONE.y));
     if (py(DOCK_ZONE.y) >= top - 7) this.drawMark(ctx, 'dock', dockX, dockY, 5);
     if (!miniature) {
@@ -550,6 +584,8 @@ export class CockpitController {
     this.rim = get('#rim-compass');
     this.rimPips = [...this.rim.children];
     this.telex = get('#telex-strip');
+    this.fleetStrip = document.querySelector('#fleet-strip');
+    this.fleetRadio = get('#fleet-radio');
     this.cargo = get('.cargo-grid');
     this.cargoCount = get('#cargo-count');
     this.haul = get('.haul-total strong');
@@ -564,7 +600,12 @@ export class CockpitController {
       const button = event.target.closest('[data-command]');
       if (!button) return;
       if (button.dataset.command === 'jettison') onCommand('jettison', Number(button.dataset.index));
+      else if (button.dataset.command === 'fleetPing') onCommand('fleetPing', button.dataset.kind);
       else onCommand(button.dataset.command);
+    });
+    this.fleetStrip?.addEventListener('click', event => {
+      const btn = event.target.closest('[data-spectate]');
+      if (btn) onCommand('spectate', btn.dataset.spectate);
     });
     root.addEventListener('input', event => {
       if (event.target.dataset.channel) onCommand('power', event.target.dataset.channel, event.target.valueAsNumber);
@@ -648,6 +689,24 @@ export class CockpitController {
         const def = samples.get(e.item?.typeId);
         this.flash = { until: time + 2.2, text: '已抛弃 ' + (def?.zhName ?? e.item?.name ?? '货物') + ' · JETTISONED' };
       }
+      if (e.type === 'FLEET_PING') {
+        const label = fleetPingLabels[e.kind] ?? '信号';
+        const depth = Math.round((e.y ?? 0) / PX_PER_METER);
+        this.telexQueue.unshift({ message: '[' + (e.callsign || 'B-09') + ' 无线电] ' + label + ' · ' + depth + 'm', caption: 'FLEET PING' });
+        this.telexUntil = time;
+      }
+      if (e.type === 'ALLY_DOWNED') {
+        this.telexQueue.unshift({ message: '[' + e.callsign + ' 紧急封舱] 船体失压 · 60s 内前往焊补救援！', caption: 'SOS · RESCUE' });
+        this.telexUntil = time;
+      }
+      if (e.type === 'ALLY_RESCUED') {
+        this.telexQueue.unshift({ message: '[' + e.rescuerCallsign + ' 救援完成] ' + e.callsign + ' 已焊补重启！', caption: 'ALLY RESCUED' });
+        this.telexUntil = time;
+      }
+      if (e.type === 'ALLY_EXTRACTED') {
+        this.telexQueue.unshift({ message: '[母舰电文] ' + e.callsign + ' 已安全对接返航', caption: 'EXTRACTED' });
+        this.telexUntil = time;
+      }
       if (e.type === 'SEISMIC_TREMOR') this.flash = { until: time + 3.0, text: '! 深渊微震 · 声学背景掩蔽 · SEISMIC TREMOR' };
       if (e.type === 'SIPHONOPHORE_STING') this.flash = { until: time + 2.0, text: '! 管水母灼痛 · 关灯减速 [Q] · VEIL STING' };
       if (e.type === 'BREACH_SEALED') this.flash = { until: time + 1.7, text: '破口已焊合 · BREACH SEALED' };
@@ -685,7 +744,7 @@ export class CockpitController {
     this.root.classList.toggle('seismic', (sub.seismicIntensity || 0) > 0.05);
   }
 
-  updateCompass({ sub, stats, bearings, beacons, nodes, navWaypoint, chartState }, canDock) {
+  updateCompass({ sub, stats, bearings, beacons, nodes, navWaypoint, chartState, peers, myPilotId }, canDock) {
     const width = this.rim.clientWidth;
     const height = this.rim.clientHeight;
     const trackX = Math.max(0, width / 2 - 52);
@@ -701,13 +760,26 @@ export class CockpitController {
     }
     const choir = nodes.find(node => node.kind === 'choir_heart' && !node.harvested);
     const heardChoir = choir && (chartState.discoveredChoirHeart || bearings.some(bearing => bearing.kind === 'choir'));
-    const targets = [[DOCK_ZONE, '船坞'], [nearest, '◆ 浮标'], [heardChoir ? choir : null, '✦ 圣咏'], [navWaypoint, '⌖ 航标']];
+    let nearestSos = null;
+    for (const peer of peers ?? []) {
+      if (peer.id !== myPilotId && peer.status === 'DOWNED') {
+        if (!nearestSos || distance(peer) < distance(nearestSos)) nearestSos = peer;
+      }
+    }
+    const targets = [
+      [DOCK_ZONE, '船坞'],
+      [nearest, '◆ 浮标'],
+      [heardChoir ? choir : null, '✦ 圣咏'],
+      [navWaypoint, '⌖ 航标'],
+      [nearestSos, '✚ ' + (nearestSos?.callsign ?? 'SOS') + ' 救援'],
+    ];
     const mini = this.chart.miniature;
     const miniLeft = mini.hidden ? Infinity : width / 2 - mini.clientWidth - 15;
     const miniTop = height / 2 - mini.clientHeight - 14;
     const placed = [];
     targets.forEach(([target, label], index) => {
       const pip = this.rimPips[index];
+      if (!pip) return;
       pip.hidden = !target;
       if (!target) return;
       const dx = target.x - sub.x, dy = target.y - sub.y;
@@ -736,6 +808,7 @@ export class CockpitController {
     this.chart.draw(snapshot, this.chart.canvas.hidden);
     drawHydroscope(this.hydroscope, this.hydroContext, snapshot);
     this.updateCompass(snapshot, canDock);
+    this.updateFleetHud(snapshot);
     this.updateCabin(snapshot);
     this.updateTelex(snapshot);
     const stress = clamp((sub.crushRatio - 0.85) * 9, 0, 3);
@@ -785,9 +858,12 @@ export class CockpitController {
     assign(this.pressure, sub.pressureBar.toFixed(1) + ' BAR');
     assign(this.scopeReadout, 'BILGE ' + Math.round(sub.bilgeWater) + '% · TRIM ' + (sub.buoyancyTrim < -0.005 ? '↑' : sub.buoyancyTrim > 0.005 ? '↓' : '') + Math.round(Math.abs(sub.buoyancyTrim) * 100) + '%');
     this.dock.hidden = !canDock;
+    const myStatus = snapshot.myPeer?.status;
     let alert = '';
     let state = 'urgent';
-    if (sub.thermalTrip > 0) alert = '! 反应堆过载跳闸 · BREAKER TRIP';
+    if (myStatus === 'DOWNED') alert = '! 紧急封舱待救 · 备用氧 ' + Math.ceil(snapshot.myPeer.downedTimer || 0) + 's · 等待队友焊补';
+    else if (myStatus === 'EXTRACTED') { alert = '已对接母舰 · 点击上方队友切换观战视角'; state = 'quiet'; }
+    else if (sub.thermalTrip > 0) alert = '! 反应堆过载跳闸 · BREAKER TRIP';
     else if (sub.breaches.length || sub.bilgeWater > 2) alert = '! 船体进水 · FLOODING';
     else if (sub.crushRatio >= 0.85) alert = '! 逼近压溃深度 · PRESSURE';
     else if (sub.hull / stats.maxHull < 0.35) alert = '! 船体损伤 · CRITICAL HULL';
@@ -801,6 +877,32 @@ export class CockpitController {
     else if (sub.silentRunning) { alert = '静默潜航中 · SILENT RUNNING'; state = 'quiet'; }
     this.alert.dataset.level = state;
     assign(this.alert, alert);
+  }
+
+  updateFleetHud(snapshot) {
+    const peers = snapshot.peers ?? [];
+    const isCoop = peers.length > 0;
+    if (this.fleetRadio) this.fleetRadio.hidden = !isCoop;
+    if (!this.fleetStrip) return;
+    this.fleetStrip.hidden = !isCoop;
+    if (!isCoop) return;
+    const html = peers.map(peer => {
+      const ratio = clamp(peer.hull / Math.max(1, peer.maxHull), 0, 1);
+      const isMe = peer.id === snapshot.myPilotId;
+      const badge = peer.status === 'DOWNED'
+        ? '<em class="sos-tag">SOS ' + Math.ceil(peer.downedTimer || 0) + 's</em>'
+        : peer.status === 'EXTRACTED' ? '<em class="ok-tag">已返航</em>'
+        : peer.status === 'DESTROYED' ? '<em class="lost-tag">失事</em>'
+        : '<span class="mono">' + Math.round(peer.depthMeters || 0) + 'm</span>';
+      return '<button type="button" class="fleet-pill' + (isMe ? ' is-me' : '') + (peer.status === 'DOWNED' ? ' is-sos' : '') +
+        '" data-spectate="' + peer.id + '" title="' + peer.callsign + ' · ' + peer.name + '">' +
+        '<i class="berth-dot" style="--dot:' + peer.color + '"></i><b>' + peer.callsign + '</b>' + badge +
+        '<span class="fleet-hp"><u style="transform:scaleX(' + ratio.toFixed(2) + ')"></u></span></button>';
+    }).join('');
+    if (this.fleetStripSignature !== html) {
+      this.fleetStripSignature = html;
+      this.fleetStrip.innerHTML = html;
+    }
   }
 
   updateCargo(cargo, capacity) {

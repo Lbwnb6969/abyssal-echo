@@ -38,7 +38,7 @@ after(async () => {
       await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   } finally {
-    if (directory) await rm(directory, { recursive: true, force: true });
+    if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

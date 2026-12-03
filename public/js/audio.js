@@ -429,6 +429,26 @@ export class AbyssAudioEngine {
           this.burst(105, 1.34, 0.79, 1.5, 0.033);
           this.burst(610, 0.49, 0.57, 2.8);
           break;
+        case 'FLEET_PING': {
+          const urgent = event.kind === 'danger';
+          const base = urgent ? 960 : event.kind === 'return' ? 740 : 820;
+          this.tone(base, base * (urgent ? 0.88 : 1.01), 0.14, 0.16, 'sine', 0, { output: this.hydrophone });
+          this.tone(base * (urgent ? 0.75 : 1.25), base * (urgent ? 0.72 : 1.24), 0.24, 0.14, 'triangle', 0.12, { output: this.hydrophone });
+          break;
+        }
+        case 'ALLY_DOWNED':
+          this.tone(118, 42, 0.75, 0.34, 'triangle', 0, { output: this.hydrophone });
+          this.tone(660, 640, 0.16, 0.18, 'sine', 0.14, { output: this.hydrophone });
+          this.tone(495, 480, 0.28, 0.18, 'sine', 0.34, { output: this.hydrophone });
+          break;
+        case 'ALLY_RESCUED':
+          [440, 554.37, 659.25, 880].forEach((f, i) => this.tone(f, f * 1.005, 0.42, 0.15, 'sine', i * 0.065));
+          this.burst(1480, 0.32, 0.24, 1.6, 0.12);
+          break;
+        case 'ALLY_EXTRACTED':
+          this.tone(587.33, 585, 0.22, 0.14, 'sine', 0);
+          this.tone(880, 876, 0.36, 0.15, 'sine', 0.11);
+          break;
       }
     }
   }
